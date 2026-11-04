@@ -28,7 +28,7 @@ def definition(tmp_path):
     return load_unit_file(path)
 
 
-def export(path, arrival, labs=LABS):
+def export(path, arrival, labs=LABS, *, closed=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="cp1252", newline="") as stream:
         writer = csv.DictWriter(stream, FIELDS, delimiter=";")
@@ -37,6 +37,8 @@ def export(path, arrival, labs=LABS):
             row = dict.fromkeys(FIELDS, "")
             row.update({"Prøvenummer": f"{lab}-{arrival}", "Lab": lab, "Prosess": "HEMATO",
                         "Ankomsttid": arrival.strftime("%d.%m.%Y 08:00")})
+            if closed:
+                row["Godkjent dato"] = arrival.strftime("%d.%m.%Y 09:00")
             writer.writerow(row)
 
 
@@ -87,7 +89,9 @@ def test_extended_filter_rebuilds_legacy_history_and_resumes_after_interruption(
             return 2
         if interrupt[0] and job.interval.created_from.month == 9:
             raise InterruptedError("synthetic interruption")
-        export(kwargs["repository_root"] / "rådata" / batch_filename(job), job.interval.created_from)
+        # This test exercises scope coverage/resume with completed samples.
+        # Open-history refresh is covered separately in test_pathology_refresh.
+        export(kwargs["repository_root"] / "rådata" / batch_filename(job), job.interval.created_from, closed=True)
         return 0
 
     fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / "lvms.json", sensitive_root=tmp_path,

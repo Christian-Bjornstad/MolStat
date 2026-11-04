@@ -18,6 +18,10 @@ Solide eksporterer metodevalg fra analyseresultattidspunktet på `EKSTRAKSJON-OU
 
 ## Lagring
 
+Patolog oppdaterer også eldre ankomstmåneder med åpne prøver eller uferdige
+glass. Avsluttede perioder kontrolleres på nytt etter 30 dager for å fange
+senere endringer. Se [patologdata for RA, RH og UL](docs/PATOLOG-LAB-2026-11-04.md).
+
 ```text
 Valgt datarot/
   database/

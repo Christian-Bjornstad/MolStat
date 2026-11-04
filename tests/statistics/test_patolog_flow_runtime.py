@@ -35,7 +35,7 @@ def test_workflow_job_requires_scoped_lab_and_processes():
         validate_report_job(raw | {"process_codes": []})
 
 
-def test_pathology_tries_full_history_then_only_recent_days_even_with_open_history(tmp_path):
+def test_pathology_tries_full_history_then_revisits_open_arrival_month(tmp_path):
     import json
     definition = load_unit_file(default_unit_file("lege"))
     unit = definition.unit
@@ -61,10 +61,11 @@ def test_pathology_tries_full_history_then_only_recent_days_even_with_open_histo
     calls.clear()
     fetcher.fetch_statistics(('lege',))
     assert [(j.interval.created_from, j.interval.created_to) for j in calls] == [
+        (date(2026, 8, 1), date(2026, 8, 31)),
         (date(2026, 10, 16), date(2026, 10, 18))]
 
 
-def test_populated_pathology_fetches_only_recent_days(tmp_path):
+def test_populated_pathology_revisits_open_current_month(tmp_path):
     import json
     from molstat.storage_layout import StorageLayout
     folder = StorageLayout(tmp_path).raw_root / 'statistics/lege'
@@ -85,7 +86,7 @@ def test_populated_pathology_fetches_only_recent_days(tmp_path):
         run_batch=runner, today=lambda: date(2026, 10, 21), history_from=date(2026, 10, 1))
     result = fetcher.fetch_statistics(('lege',))['lege']
     assert len(jobs) == len(result) == 1
-    assert (jobs[0].interval.created_from, jobs[0].interval.created_to) == (date(2026, 10, 18), date(2026, 10, 21))
+    assert (jobs[0].interval.created_from, jobs[0].interval.created_to) == (date(2026, 10, 1), date(2026, 10, 21))
 
 
 def test_daily_pathology_snapshot_replaces_whole_arrival_window_and_keeps_history(tmp_path):
@@ -111,7 +112,8 @@ def test_pathology_overlap_at_month_boundary_never_restarts_history(tmp_path):
     import json
     from molstat.storage_layout import StorageLayout
     folder = StorageLayout(tmp_path).raw_root / 'statistics/lege'
-    export(folder / f'{flow.STEM}__2026-10-01__2026-10-31.csv', arrival='01.10.2026 08:00')
+    export(folder / f'{flow.STEM}__2026-10-01__2026-10-31.csv', arrival='01.10.2026 08:00',
+           approved='02.10.2026 08:00')
     unit = load_unit_file(default_unit_file('lege')).unit
     (folder / f'{flow.STEM}__2026-10-01__2026-10-31.scope.json').write_text(
         json.dumps({'archive_scope': unit.reports[0].archive_scope}), encoding='utf-8')

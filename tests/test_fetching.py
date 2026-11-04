@@ -278,6 +278,8 @@ def test_failed_long_statistics_interval_falls_back_and_checkpoints_each_calenda
     from unit_fixtures import default_unit_file
     unit = load_unit_file(default_unit_file(key)).unit
     calls = []
+    fields = flow.DATE_FIELDS + ['Prøvenummer', 'Lab', 'Prosess', 'Prioritet',
+        'BeholderId', 'BlokkId', 'GlassId', 'Glasstype', 'Signert av', 'Godkjent type']
 
     def runner(config, jobs_path, keys, **kwargs):
         report, = load_report_jobs(jobs_path)
@@ -287,8 +289,6 @@ def test_failed_long_statistics_interval_falls_back_and_checkpoints_each_calenda
             return 2
         destination = kwargs['repository_root'] / 'rådata' / batch_filename(report)
         destination.parent.mkdir(parents=True)
-        fields = flow.DATE_FIELDS + ['Prøvenummer', 'Lab', 'Prosess', 'Prioritet',
-            'BeholderId', 'BlokkId', 'GlassId', 'Glasstype', 'Signert av', 'Godkjent type']
         destination.write_text(';'.join(fields) + '\n' if key == 'lege' else 'Kode;Verdi\n', encoding='cp1252')
         return 0
 
@@ -296,7 +296,9 @@ def test_failed_long_statistics_interval_falls_back_and_checkpoints_each_calenda
     archive.mkdir(parents=True)
     for report in unit.reports:
         source = archive / f'{report.report_id}__2024-01-01__2026-06-17.csv'
-        source.write_text('existing')
+        # Pathology planning reads completion fields from confirmed archives.
+        # Keep this completed/empty history valid while testing split recovery.
+        source.write_text(';'.join(fields) + '\n' if key == 'lege' else 'existing', encoding='cp1252')
         if report.archive_scope:
             source.with_suffix('.scope.json').write_text(json.dumps({'archive_scope': report.archive_scope}), encoding='utf-8')
     fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / 'lvms.json', sensitive_root=tmp_path,

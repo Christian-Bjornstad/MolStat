@@ -103,7 +103,8 @@ class StatisticsProcessor:
         merged_dir = output_dir / "merged"
         if self.profile == "lege":
             from ._statistics import patolog_flow as flow
-            if len(raw_files) == 1 and raw_files[0].name.startswith(flow.STEM + "__"):
+            if (raw_files and all(path.name.startswith(flow.STEM + "__") for path in raw_files)
+                    and len({path.parent for path in raw_files}) == 1):
                 from .failures import RunFailure
                 try:
                     facts = flow.add_dimensions(flow.read_archive(raw_files[0].parent, as_of=self._now()))

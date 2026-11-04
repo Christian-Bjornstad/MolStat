@@ -99,7 +99,16 @@ class UnifiedLvmsFetcher:
                     report_name=report.report_id, baseline=self.history_from, today=today,
                     monthly_overlap=unit.profile == "fish", archive_scope=report.archive_scope,
                 )
-                planned.append((report, start, end))
+                windows = [(start, end)]
+                if unit.profile == "lege":
+                    from ._statistics.patolog_flow import refresh_windows
+                    folder = StorageLayout(self.sensitive_root).raw_root / "statistics" / unit.key
+                    try:
+                        windows.extend(refresh_windows(folder, self.history_from, today,
+                                                       archive_scope=report.archive_scope))
+                    except ValueError as exc:
+                        raise RunFailure("CSV_INVALID", "patolog/workflow/plan_refresh") from exc
+                planned.extend((report, a, b) for a, b in _coalesce_windows(windows))
             jobs = tuple(
                 _statistics_job(unit, report, start, end)
                 for report, start, end in planned
@@ -267,6 +276,16 @@ class UnifiedLvmsFetcher:
             emit_retry("lvms_report", error, attempt + 1, 3, delay)
             wait_before_retry(delay, sleep=self._sleep)
         raise AssertionError("Unreachable report attempt state")
+
+
+def _coalesce_windows(windows: Sequence[tuple[date, date]]) -> list[tuple[date, date]]:
+    merged: list[tuple[date, date]] = []
+    for start, end in sorted(windows):
+        if merged and (start - merged[-1][1]).days <= 1:
+            merged[-1] = merged[-1][0], max(merged[-1][1], end)
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _statistics_job(unit: Unit, report, created_from: date, created_to: date, *, usernames: tuple[str, ...] = ()) -> ReportJob:

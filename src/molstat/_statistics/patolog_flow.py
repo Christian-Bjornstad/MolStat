@@ -82,7 +82,7 @@ def latest(rows, field):
 
 def process_rows(raw, as_of=None):
     rows = [{k: moment(v) if k in DATE_FIELDS else clean(v) for k, v in r.items()} for r in raw]
-    if not rows:
+    if not rows and as_of is None:
         raise ValueError("Ingen datarader")
     as_of = as_of or max(r[k] for r in rows for k in DATE_FIELDS if k != "Prøvetakingstidspunkt" and r.get(k))
     by_sample, by_glass = defaultdict(list), defaultdict(list)
@@ -208,8 +208,10 @@ def process_rows(raw, as_of=None):
         approved_samples=sum(s["Godkjent"] for s in samples), open_samples=sum(s["Åpen"] for s in samples),
         uncolored_glass=sum(g["Ufarget"] for g in slides), rows_without_glass=sum(not r["GlassId"] for r in rows))
     return {"Prøver": samples, "Glass": slides, "Signeringer": signatures, "Grupper": group_rows,
-            "audit": dict(audit) | {"as_of": as_of.isoformat(), "arrival_from": min(s["Ankomst"] for s in samples).isoformat(),
-                "arrival_to": max(s["Ankomst"] for s in samples).isoformat(), "global_p90_days": global_limit,
+            "audit": dict(audit) | {"as_of": as_of.isoformat(),
+                "arrival_from": min(s["Ankomst"] for s in samples).isoformat() if samples else None,
+                "arrival_to": max(s["Ankomst"] for s in samples).isoformat() if samples else None,
+                "global_p90_days": global_limit,
                 "raw_p90_days": quantile(completed, .9), "groups_with_data": len({s["Gruppe"] for s in samples})}}
 
 
@@ -283,10 +285,15 @@ def needs_refresh(path, start, end, today):
         return True
 
 
-def read_archive(folder, as_of=None):
+def _archive_windows(folder, *, archive_scope=""):
+    """Yield snapshots and their newer coverage, skipping fully replaced files."""
+    from molstat.archive import read_archive_scope
+
     pattern = re.compile(r"__(\d{4}-\d{2}-\d{2})__(\d{4}-\d{2}-\d{2})(?:__r(\d+))?\.csv$")
     snapshots = []
     for path in folder.glob(STEM + "__*.csv"):
+        if archive_scope and read_archive_scope(path) != archive_scope:
+            continue
         match = pattern.search(path.name)
         if match:
             start, end = date.fromisoformat(match[1]), date.fromisoformat(match[2])
@@ -297,14 +304,9 @@ def read_archive(folder, as_of=None):
     # deletions and all glass/signature rows. Never append changed sample rows
     # to an older snapshot, which would leave contradictory facts behind.
     covered = []
-    rows = []
     for _, _, _, path, start, end in sorted(snapshots, reverse=True):
         if not any(a <= start and end <= b for a, b in covered):
-            part = validate_month(path, start, end)
-            for row in part:
-                arrival = moment(row["Ankomsttid"]).date()
-                if not any(a <= arrival <= b for a, b in covered):
-                    rows.append(row)
+            yield path, start, end, covered
         # Daily overlaps normally form one continuous range. Coalesce them so
         # old, fully replaced monthly files need not be read or checked per row.
         merged = []
@@ -314,12 +316,62 @@ def read_archive(folder, as_of=None):
             else:
                 merged.append((a, b))
         covered = merged
-    return process_rows(rows, as_of=as_of)
+
+
+def iter_archive_rows(folder, *, archive_scope=""):
+    """Yield effective rows, with newer complete arrival windows owning corrections."""
+    for path, start, end, covered in _archive_windows(folder, archive_scope=archive_scope):
+        for row in validate_month(path, start, end):
+            arrival = moment(row["Ankomsttid"]).date()
+            if not any(a <= arrival <= b for a, b in covered):
+                yield row
+
+
+def refresh_windows(folder, baseline, today, *, archive_scope=""):
+    """Revisit unfinished arrival months and snapshots at least 30 days old.
+
+    LVMS filters this report by arrival, so a recent-date overlap cannot see
+    an old sample approved today. Inspect effective snapshots, rather than
+    every historical revision, to stop refreshing work that has since closed.
+    """
+    months, windows = set(), []
+    for path, start, end, covered in _archive_windows(folder, archive_scope=archive_scope):
+        if end < baseline or start > today:
+            continue
+        if (today - datetime.fromtimestamp(path.stat().st_mtime).date()).days >= 30:
+            # Even closed/empty periods can gain late afterorders or corrections.
+            # Only refresh portions not already owned by newer snapshots.
+            month = max(start, baseline).replace(day=1)
+            while month <= min(end, today):
+                next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+                a, b = max(month, start, baseline), min(next_month - timedelta(days=1), end, today)
+                if not any(c <= a and b <= d for c, d in covered):
+                    windows.append((a, b))
+                month = next_month
+            continue
+        # Confirmed raw archives were validated before installation. Planning
+        # needs only arrival and completion fields, not all workflow facts.
+        for row in read_source(path):
+            arrival = moment(row["Ankomsttid"])
+            if arrival is None or not start <= arrival.date() <= end:
+                raise ValueError("Uttrekket inneholder ankomst utenfor forespurt periode")
+            arrival = arrival.date()
+            if (baseline <= arrival <= today and not any(a <= arrival <= b for a, b in covered)
+                    and (not clean(row.get("Godkjent dato")) or
+                         (clean(row.get("GlassId")) and not clean(row.get("Ferdig farget"))))):
+                months.add(arrival.replace(day=1))
+    return sorted(windows + [(max(baseline, month), min(today,
+             (month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)))
+            for month in months])
+
+
+def read_archive(folder, as_of=None):
+    return process_rows(list(iter_archive_rows(folder)), as_of=as_of)
 
 
 def add_dimensions(data):
-    start = min(row["AnkomstDato"] for row in data["Prøver"])
     end = datetime.fromisoformat(data["audit"]["as_of"]).date()
+    start = min((row["AnkomstDato"] for row in data["Prøver"]), default=end)
     months = ["januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "desember"]
     dates = []
     while start <= end:
