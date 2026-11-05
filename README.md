@@ -18,6 +18,11 @@ Solide eksporterer metodevalg fra analyseresultattidspunktet på `EKSTRAKSJON-OU
 
 ## Lagring
 
+Hemato bekrefter resultatlinjer mot eksakte bestillinger for analysekoder
+som hentes i begge rapportrollene. Hemato/Solide kontrollerer også at
+eksisterende Prøvesøk og databasen fortsatt bruker samme ID-koblinger.
+Se [analysebestillinger og MolStat-ID](docs/HEMATO-ANALYSE-ID-2026-11-05.md).
+
 Patolog oppdaterer også eldre ankomstmåneder med åpne prøver eller uferdige
 glass. Avsluttede perioder kontrolleres på nytt etter 30 dager for å fange
 senere endringer. Se [patologdata for RA, RH og UL](docs/PATOLOG-LAB-2026-11-04.md).

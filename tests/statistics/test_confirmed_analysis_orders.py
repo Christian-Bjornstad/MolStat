@@ -1,5 +1,6 @@
 """Count exact requested analyses; a panel's parameters are not extra orders."""
 import csv
+import pytest
 
 from molstat._statistics.processing import process_reports
 
@@ -47,3 +48,22 @@ def test_separate_fusion_order_on_same_panel_sample_is_retained(tmp_path):
     counts = process_reports(ordered, answered, extraction,
         {"HEMAVISION-OU", "BCR-ABL1-OU"}, tmp_path / "out", molstat_ids={"SAME": "M-000001"})
     assert counts == {"antall": 2, "resultater": 2}
+
+
+@pytest.mark.parametrize("result_item,result_time,expected", [
+    ("PANEL-PARAMETER", "02.11.2026 09:00", 0),
+    ("ACTUAL-ORDER", "02.11.2026 11:00", 1),
+])
+def test_explicit_workitem_controls_order_identity(tmp_path, result_item, result_time, expected):
+    ordered, answered, extraction = [tmp_path / (name + ".csv") for name in ("ordered", "answered", "extraction")]
+    for path, workitem, when in ((ordered, "ACTUAL-ORDER", "02.11.2026 09:00"),
+                                 (answered, result_item, result_time)):
+        with path.open("w", encoding="cp1252", newline="") as stream:
+            writer = csv.writer(stream, delimiter=";")
+            writer.writerow(FIELDS + ["WorkItem"])
+            writer.writerow(["SAME", "BCR-ABL1-OU", "01.11.2026 08:00", when,
+                             "03.11.2026 10:00", "04.11.2026 10:00", workitem])
+    export(extraction, [])
+    counts = process_reports(ordered, answered, extraction,
+        {"BCR-ABL1-OU"}, tmp_path / "out", molstat_ids={"SAME": "M-000001"})
+    assert counts == {"antall": 1, "resultater": expected}

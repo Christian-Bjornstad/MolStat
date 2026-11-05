@@ -12,6 +12,7 @@ from ._backlog.export import export_backlog_history
 from .backlog import BacklogProcessor
 from .database import MolStatDatabase
 from .excel_search import publish_search_workbook, read_excel_snapshot
+from .identity_check import verify_workbook_identity
 from .lvms.report import ReportRequest
 from .modules import DEFAULT_UNITS, JobKind, UnitRegistry
 from .publisher import SharePointPublisher
@@ -97,6 +98,7 @@ class MolStatSystem:
         self._require_capability_ready(unit_key, "statistics")
         if self.fetch_error is not None:
             raise self.fetch_error
+        self._verify_registry_identity(unit_key)
         emit_progress(unit_key, 'statistics', 'fetching')
         fetched = self.statistics_fetch((unit_key,))
         if tuple(fetched) != (unit_key,):
@@ -115,6 +117,7 @@ class MolStatSystem:
         processor = self.statistics_processors.get(unit_key)
         if processor is None:
             raise ValueError(f"Statistikkprosessor mangler for {unit_key}.")
+        self._verify_registry_identity(unit_key)
         archived = tuple(self._archive_and_remove(item) for item in reports)
         output_dir = self.work_root / unit_key / "statistics" / uuid4().hex
         check_cancelled()
@@ -152,6 +155,7 @@ class MolStatSystem:
         self._require_capability_ready(unit_key, "backlog")
         if self.fetch_error is not None:
             raise self.fetch_error
+        self._verify_registry_identity(unit_key)
         fetch = getattr(self, "backlog_fetchers", {}).get(unit_key, self.backlog_fetch)
         processor = getattr(self, "backlog_processors", {}).get(unit_key, self.backlog_processor)
         publisher = getattr(self, "backlog_publishers", {}).get(unit_key, self.backlog_publisher)
@@ -216,11 +220,18 @@ class MolStatSystem:
         emit_progress(unit_key, kind, 'excel')
         return self._refresh_excel_search()
 
+    def _verify_registry_identity(self, unit_key: str) -> None:
+        path = getattr(self, "excel_search_path", None)
+        if unit_key in {"hemato", "solide"} and path is not None:
+            retry_operation(lambda: verify_workbook_identity(self.database, path),
+                            stage="registry_identity_check")
+
     def _refresh_excel_search(self) -> bool:
         if self.excel_search_path is None:
             return False
         generated_at = self._excel_now()
         try:
+            self._verify_registry_identity("hemato")
             snapshot = retry_operation(
                 lambda: read_excel_snapshot(self.database, generated_at=generated_at),
                 stage="excel_search_snapshot",

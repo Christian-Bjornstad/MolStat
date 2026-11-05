@@ -28,6 +28,8 @@ MESSAGES = {
     "FILE_ERROR": "Filoperasjonen feilet. Se trinn og numerisk OS-feilkode i Diagnostikk.",
     "DB_LEASE_LOST": "Databaselåsen ble mistet. Kjøringen er stoppet for å unngå samtidige skrivere. Kontroller nettverk og andre kjøringer før nytt forsøk.",
     "EXCEL_REFRESH_FAILED": "Excel-søket kunne ikke oppdateres. Lukk filen i Excel og prøv igjen.",
+    "REGISTRY_IDENTITY_CONFLICT": "Databasen og eksisterende Prøvesøk bruker ulike MolStat-ID-koblinger. Kjøringen er stoppet. Behold begge filene og gjenopprett databasen som hører til Prøvesøk før ny publisering.",
+    "REGISTRY_IDENTITY_SOURCE": "ID-koblingene i eksisterende Prøvesøk kunne ikke leses sikkert. Kjøringen er stoppet. Kontroller at riktig, uendret MolStat-arbeidsbok ligger i valgt datarot.",
     "PRIVATE_FILES_LOCKED": "Power BI-datafilene kunne ikke erstattes. Lukk Power BI/Excel som bruker filene, og kontroller skrivetilgangen. Behandlede kandidater er bevart.",
     "PRIVATE_FILES_RECOVERY": "Gjenoppretting av Power BI-filsettet ble blokkert. Lukk programmer som bruker filene. Behandlede kandidater og gjenopprettingsfiler er bevart; filsettet må kontrolleres før oppdatering.",
     "PUBLICATION_RECOVERY": "Gjenoppretting av publiserte rapportfiler ble blokkert. Kandidater og sikkerhetskopier er bevart. Kontroller filsettet før rapportene oppdateres.",

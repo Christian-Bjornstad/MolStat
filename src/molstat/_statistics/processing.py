@@ -160,11 +160,16 @@ def _fmt(dt: datetime | None) -> str:
     return dt.strftime(OUTPUT_DATETIME_FORMAT) if dt else ""
 
 
-def _order_key(row: Mapping[str, str]) -> tuple[str, str, datetime] | None:
+def _order_key(row: Mapping[str, str]) -> tuple[str, str, str, str | datetime] | None:
     sample = clean_text(row.get("Sample.ID")).upper()
     code = clean_text(row.get("Analyse"))
     ordered = parse_tidspunkt(row.get("Tidspunkt.analysebestilling"))
-    return (sample, code, ordered) if sample and code and ordered else None
+    workitem = clean_text(row.get("WorkItem") or row.get("Workitem") or row.get("WorkItem.ID")).upper()
+    if not sample or not code:
+        return None
+    if workitem:
+        return sample, code, "workitem", workitem
+    return (sample, code, "ordered", ordered) if ordered is not None else None
 
 
 def build_antall(
