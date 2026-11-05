@@ -160,6 +160,13 @@ def _fmt(dt: datetime | None) -> str:
     return dt.strftime(OUTPUT_DATETIME_FORMAT) if dt else ""
 
 
+def _order_key(row: Mapping[str, str]) -> tuple[str, str, datetime] | None:
+    sample = clean_text(row.get("Sample.ID")).upper()
+    code = clean_text(row.get("Analyse"))
+    ordered = parse_tidspunkt(row.get("Tidspunkt.analysebestilling"))
+    return (sample, code, ordered) if sample and code and ordered else None
+
+
 def build_antall(
     rows: Iterable[Mapping[str, str]],
     lookup: Mapping[str, Mapping[str, str]],
@@ -542,10 +549,19 @@ def process_reports(
     if profile == "solide":
         ordered_codes = ordered_codes - SOLIDE_PRE_CODES
         result_codes = result_codes - SOLIDE_PRE_CODES
-    antall = build_antall((row for row in read_lvms_csv(antall_path) if row.get("Analyse") in ordered_codes), lookup)
+    raw_ordered = read_lvms_csv(antall_path)
+    raw_results = read_lvms_csv(resultater_path)
+    if profile == "hemato":
+        # An exported result/parameter is not by itself proof of a separate
+        # order. Confirm shared report codes against the complete order history.
+        # Independent result-only code selections retain their existing scope.
+        requests = {key for row in raw_ordered if (key := _order_key(row)) is not None}
+        raw_results = [row for row in raw_results
+                       if row.get("Analyse") not in ordered_codes or _order_key(row) in requests]
+    antall = build_antall((row for row in raw_ordered if row.get("Analyse") in ordered_codes), lookup)
     if profile == "solide":
         resultater = build_resultater_solide(
-            (row for row in read_lvms_csv(resultater_path) if row.get("Analyse") in result_codes),
+            (row for row in raw_results if row.get("Analyse") in result_codes),
             read_lvms_csv(ekstraksjon_path),
             lookup,
             molstat_ids=molstat_ids,
@@ -554,7 +570,7 @@ def process_reports(
         resultater_columns = SOLIDE_RESULTATER_COLUMNS
     else:
         resultater = build_resultater(
-            (row for row in read_lvms_csv(resultater_path) if row.get("Analyse") in result_codes),
+            (row for row in raw_results if row.get("Analyse") in result_codes),
             read_lvms_csv(ekstraksjon_path),
             lookup,
             molstat_ids=molstat_ids,
