@@ -1,15 +1,12 @@
-"""Arrival-filtered pathology extracts must revisit unfinished old samples."""
+"""Incremental arrival extracts keep historical pathology facts available."""
 import csv
 import os
 from datetime import date, datetime
-
-import pytest
 
 from molstat._statistics import patolog_flow as flow
 from molstat.archive import RawArchive
 from molstat.database import MolStatDatabase
 from molstat.fetching import UnifiedLvmsFetcher
-from molstat.failures import RunFailure
 from molstat.lvms.report import ReportRequest
 from molstat.lvms.report_job import batch_filename, load_report_jobs
 from molstat.modules import DEFAULT_UNITS
@@ -61,7 +58,7 @@ def fetcher(root, unit, runner, baseline=date(2026, 8, 1)):
         today=lambda: date(2026, 11, 4), history_from=baseline)
 
 
-def test_old_open_samples_refetched_and_three_labs_published(tmp_path):
+def test_new_arrivals_and_existing_history_published_for_three_labs(tmp_path):
     unit = load_unit_file(default_unit_file("lege")).unit
     seed(tmp_path, unit, date(2026, 8, 1), date(2026, 11, 3),
          [row(lab, "old") for lab in LABS] +
@@ -72,17 +69,14 @@ def test_old_open_samples_refetched_and_three_labs_published(tmp_path):
         job, = load_report_jobs(jobs_path)
         calls.append(job)
         assert job.laboratory == ",".join(LABS)
-        rows = ([row(lab, "old", approved="04.11.2026 08:00") for lab in LABS]
-                if job.interval.created_from.month == 8 else
-                [row(lab, "new", "04.11.2026 08:00") for lab in LABS])
-        if job.interval.created_from.month == 8:
-            for item in rows:
-                item.update({"GlassId": item["Prøvenummer"] + "-GLASS", "Glasstype": "SKANN",
-                    "Glass opprettet": "14.08.2026 09:00", "Makro utført": "14.08.2026 10:00",
-                    "Støpt dato": "14.08.2026 11:00", "Snittet dato": "14.08.2026 12:00",
-                    "Ferdig farget": "14.08.2026 13:00", "Signert av": "SYNTHETIC-DOCTOR-" + item["Lab"],
-                    "Godkjent type": "Hovedansvarlig"})
-                item["Lab"] = '=T("' + item["Lab"] + '")'
+        rows = [row(lab, "new", "04.11.2026 08:00", "04.11.2026 14:00") for lab in LABS]
+        for item in rows:
+            item.update({"GlassId": item["Prøvenummer"] + "-GLASS", "Glasstype": "SKANN",
+                "Glass opprettet": "04.11.2026 09:00", "Makro utført": "04.11.2026 10:00",
+                "Støpt dato": "04.11.2026 11:00", "Snittet dato": "04.11.2026 12:00",
+                "Ferdig farget": "04.11.2026 13:00", "Signert av": "SYNTHETIC-DOCTOR-" + item["Lab"],
+                "Godkjent type": "Hovedansvarlig"})
+            item["Lab"] = '=T("' + item["Lab"] + '")'
         export(kwargs["repository_root"] / "rådata" / batch_filename(job), rows)
         return 0
 
@@ -98,14 +92,14 @@ def test_old_open_samples_refetched_and_three_labs_published(tmp_path):
         backlog_fetch=lambda: None)
     system.run_statistics_unit("lege")
     assert [(job.interval.created_from, job.interval.created_to) for job in calls] == [
-        (date(2026, 8, 1), date(2026, 8, 31)), (date(2026, 11, 1), date(2026, 11, 4))]
+        (date(2026, 11, 3), date(2026, 11, 4))]
     public = tmp_path / "public/lege"
     with (public / "Prøver.csv").open(encoding="utf-8-sig", newline="") as stream:
         samples = list(csv.DictReader(stream, delimiter=";"))
     assert len(samples) == 9
     assert {sample["Lab"] for sample in samples} == set(LABS)
     assert sum(int(sample["Åpen"]) for sample in samples) == 3
-    assert all(sample["Godkjent"] == "1" for sample in samples if sample["Prøvenummer"].endswith("-old"))
+    assert all(sample["Godkjent"] == "0" for sample in samples if sample["Prøvenummer"].endswith("-old"))
     labs_by_sample = {sample["Prøvenummer"]: sample["Lab"] for sample in samples}
     for name in ("Glass", "Signeringer"):
         with (public / f"{name}.csv").open(encoding="utf-8-sig", newline="") as stream:
@@ -118,7 +112,7 @@ def test_old_open_samples_refetched_and_three_labs_published(tmp_path):
             StorageLayout(tmp_path).processed_root / f"lege/powerbi/{name}.csv").read_bytes()
 
 
-def test_refresh_uses_latest_scope_snapshot_and_includes_unfinished_afterorders(tmp_path):
+def test_incremental_uses_scope_checkpoint_even_with_old_unfinished_afterorders(tmp_path):
     unit = load_unit_file(default_unit_file("lege")).unit
     seed(tmp_path, unit, date(2026, 8, 1), date(2026, 11, 3), [
         row(LABS[0], "closed-later"),
@@ -126,9 +120,8 @@ def test_refresh_uses_latest_scope_snapshot_and_includes_unfinished_afterorders(
         row(LABS[2], "closed", "01.10.2026 08:00", "02.10.2026 08:00")])
     seed(tmp_path, unit, date(2026, 8, 1), date(2026, 8, 31),
          [row(LABS[0], "closed-later", approved="15.08.2026 08:00")], order=2)
-    # A different historical filter must neither schedule a refresh nor hide
-    # unfinished work in the active three-laboratory scope.
-    seed(tmp_path, unit, date(2026, 8, 1), date(2026, 10, 31),
+    # A newer archive with a different filter cannot advance the checkpoint.
+    seed(tmp_path, unit, date(2026, 8, 1), date(2026, 11, 4),
          [row(LABS[0], "legacy-only")], scoped=False, order=3)
     calls = []
 
@@ -140,24 +133,7 @@ def test_refresh_uses_latest_scope_snapshot_and_includes_unfinished_afterorders(
 
     fetcher(tmp_path, unit, runner).fetch_statistics(("lege",))
     assert [(job.interval.created_from, job.interval.created_to) for job in calls] == [
-        (date(2026, 9, 1), date(2026, 9, 30)), (date(2026, 11, 1), date(2026, 11, 4))]
-
-
-def test_refresh_clips_month_and_combines_with_recent_arrivals(tmp_path):
-    unit = load_unit_file(default_unit_file("lege")).unit
-    seed(tmp_path, unit, date(2026, 10, 15), date(2026, 11, 3),
-         [row(LABS[2], "open", "15.10.2026 08:00")])
-    calls = []
-
-    def runner(config, jobs_path, keys, **kwargs):
-        job, = load_report_jobs(jobs_path)
-        calls.append(job)
-        export(kwargs["repository_root"] / "rådata" / batch_filename(job), [])
-        return 0
-
-    fetcher(tmp_path, unit, runner, date(2026, 10, 15)).fetch_statistics(("lege",))
-    assert [(job.interval.created_from, job.interval.created_to) for job in calls] == [
-        (date(2026, 10, 15), date(2026, 11, 4))]
+        (date(2026, 11, 3), date(2026, 11, 4))]
 
 
 def test_confirmed_empty_snapshot_clears_previous_pathology_rows(tmp_path):
@@ -177,7 +153,7 @@ def test_confirmed_empty_snapshot_clears_previous_pathology_rows(tmp_path):
             assert list(reader) == []
 
 
-def test_closed_history_rechecked_after_30_days_and_cached_after_refresh(tmp_path):
+def test_incremental_ignores_old_archive_age(tmp_path):
     unit = load_unit_file(default_unit_file("lege")).unit
     old = seed(tmp_path, unit, date(2026, 8, 1), date(2026, 11, 3),
                [row(LABS[1], "closed", approved="15.08.2026 08:00")])
@@ -189,40 +165,16 @@ def test_closed_history_rechecked_after_30_days_and_cached_after_refresh(tmp_pat
     def runner(config, jobs_path, keys, **kwargs):
         job, = load_report_jobs(jobs_path)
         calls.append(job)
-        rows = ([row(LABS[1], "closed", approved="15.08.2026 08:00")]
-                if job.interval.created_from.month == 8 else [])
-        export(kwargs["repository_root"] / "rådata" / batch_filename(job), rows)
+        export(kwargs["repository_root"] / "rådata" / batch_filename(job), [])
         return 0
 
     active = fetcher(tmp_path, unit, runner)
     fetched = active.fetch_statistics(("lege",))["lege"]
     assert [(job.interval.created_from, job.interval.created_to) for job in calls] == [
-        (date(2026, 8, 1), date(2026, 8, 31)), (date(2026, 11, 1), date(2026, 11, 4))]
+        (date(2026, 11, 3), date(2026, 11, 4))]
     for request, source in fetched:
         RawArchive(tmp_path).store(source, request)
     calls.clear()
     active.fetch_statistics(("lege",))
     assert [(job.interval.created_from, job.interval.created_to) for job in calls] == [
-        (date(2026, 11, 2), date(2026, 11, 4))]
-
-
-def test_expired_archive_before_history_start_does_not_create_reversed_window(tmp_path):
-    unit = load_unit_file(default_unit_file("lege")).unit
-    path = seed(tmp_path, unit, date(2026, 10, 1), date(2026, 10, 10), [])
-    timestamp = datetime(2026, 9, 30).timestamp()
-    os.utime(path, (timestamp, timestamp))
-    assert flow.refresh_windows(path.parent, date(2026, 10, 15), date(2026, 11, 4),
-                                archive_scope=unit.reports[0].archive_scope) == []
-
-
-def test_missing_arrival_in_archive_reports_csv_failure_before_fetch(tmp_path):
-    unit = load_unit_file(default_unit_file("lege")).unit
-    seed(tmp_path, unit, date(2026, 8, 1), date(2026, 11, 3),
-         [row(LABS[0], "invalid", arrival="")])
-
-    def runner(*args, **kwargs):
-        pytest.fail("Invalid archive must be reported before requesting LVMS data")
-
-    with pytest.raises(RunFailure) as error:
-        fetcher(tmp_path, unit, runner).fetch_statistics(("lege",))
-    assert error.value.code == "CSV_INVALID"
+        (date(2026, 11, 4), date(2026, 11, 4))]

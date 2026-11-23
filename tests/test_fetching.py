@@ -307,7 +307,8 @@ def test_failed_long_statistics_interval_falls_back_and_checkpoints_each_calenda
     fetched = fetcher.fetch_statistics((key,))[key]
 
     expected = [(date(2026, 5, 17), date(2026, 5, 31))] if key == 'fish' else []
-    expected += [(date(2026, 6, 1) if key == 'fish' else date(2026, 6, 15), date(2026, 6, 30)),
+    june_start = {"fish": 1, "lege": 17}.get(key, 15)
+    expected += [(date(2026, 6, june_start), date(2026, 6, 30)),
                 (date(2026, 7, 1), date(2026, 7, 31)),
                 (date(2026, 8, 1), date(2026, 8, 31)),
                 (date(2026, 9, 1), date(2026, 9, 30)),

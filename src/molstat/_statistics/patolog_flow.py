@@ -327,44 +327,6 @@ def iter_archive_rows(folder, *, archive_scope=""):
                 yield row
 
 
-def refresh_windows(folder, baseline, today, *, archive_scope=""):
-    """Revisit unfinished arrival months and snapshots at least 30 days old.
-
-    LVMS filters this report by arrival, so a recent-date overlap cannot see
-    an old sample approved today. Inspect effective snapshots, rather than
-    every historical revision, to stop refreshing work that has since closed.
-    """
-    months, windows = set(), []
-    for path, start, end, covered in _archive_windows(folder, archive_scope=archive_scope):
-        if end < baseline or start > today:
-            continue
-        if (today - datetime.fromtimestamp(path.stat().st_mtime).date()).days >= 30:
-            # Even closed/empty periods can gain late afterorders or corrections.
-            # Only refresh portions not already owned by newer snapshots.
-            month = max(start, baseline).replace(day=1)
-            while month <= min(end, today):
-                next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
-                a, b = max(month, start, baseline), min(next_month - timedelta(days=1), end, today)
-                if not any(c <= a and b <= d for c, d in covered):
-                    windows.append((a, b))
-                month = next_month
-            continue
-        # Confirmed raw archives were validated before installation. Planning
-        # needs only arrival and completion fields, not all workflow facts.
-        for row in read_source(path):
-            arrival = moment(row["Ankomsttid"])
-            if arrival is None or not start <= arrival.date() <= end:
-                raise ValueError("Uttrekket inneholder ankomst utenfor forespurt periode")
-            arrival = arrival.date()
-            if (baseline <= arrival <= today and not any(a <= arrival <= b for a, b in covered)
-                    and (not clean(row.get("Godkjent dato")) or
-                         (clean(row.get("GlassId")) and not clean(row.get("Ferdig farget"))))):
-                months.add(arrival.replace(day=1))
-    return sorted(windows + [(max(baseline, month), min(today,
-             (month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)))
-            for month in months])
-
-
 def read_archive(folder, as_of=None):
     return process_rows(list(iter_archive_rows(folder)), as_of=as_of)
 

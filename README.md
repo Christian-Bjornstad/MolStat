@@ -1,6 +1,8 @@
 # MolStat
 
-MolStat henter statistikk og restanse fra LVMS og leverer behandlede CSV-filer til Power BI. Hemato og Solide har statistikk og restanse. Flow, FISH og Preanalyse har statistikk. Patologer bruker bare PAT-TID-STØP-SNITT-OU. Statistikk bygges fra januar 2024 når rapporten mangler dekkende arkivhistorikk. Senere kjøringer henter fra siste arkiverte sluttdato minus to dager til i dag, separat for hver rapport. FISH bruker én kalendermåneds overlapp for begge rapportene; nyeste uttrekk erstatter eldre rader i sin bestillingsperiode. Alle rapporter prøver hele den manglende perioden først. Ved forbigående LVMS-feil deles den feilede perioden i kalenderår, deretter kalendermåneder; bekreftede deluttrekk gir kontrollpunkter etter avbrudd. Patolog støtter flere labber i samme kommaseparerte Lab-felt. Utvidet labfilter bygger historikken på nytt med kontrollpunkter for det valgte filteret. Restanse henter fortsatt hele perioden fra januar 2024. Se [uttrekk og robust Prøvesøk 1. november](docs/UTTREKK-OG-PROVESOK-2026-11-01.md).
+MolStat henter statistikk og restanse fra LVMS og leverer behandlede CSV-filer til Power BI. Hemato og Solide har statistikk og restanse. Flow, FISH og Preanalyse har statistikk. Statistikk bygges fra januar 2024 når rapporten mangler dekkende arkivhistorikk. Restanse henter hele perioden fra januar 2024.
+
+Patolog bruker PAT-TID-STØP-SNITT-OU og henter fra siste arkiverte sluttdato til i dag. Førstegangsinnlasting for valgt lab- og prosessfilter prøver perioder på 12 måneder om gangen, med 6, 3 og 1 måned som kortere alternativer ved forbigående LVMS-feil. Bekreftede perioder arkiveres underveis slik at en avbrutt innlasting kan gjenopptas. Se [enhetsfiler og drift](docs/APP-OPPSETT.md).
 
 ## Oppsett
 
@@ -23,9 +25,9 @@ som hentes i begge rapportrollene. Hemato/Solide kontrollerer også at
 eksisterende Prøvesøk og databasen fortsatt bruker samme ID-koblinger.
 Se [analysebestillinger og MolStat-ID](docs/HEMATO-ANALYSE-ID-2026-11-05.md).
 
-Patolog oppdaterer også eldre ankomstmåneder med åpne prøver eller uferdige
-glass. Avsluttede perioder kontrolleres på nytt etter 30 dager for å fange
-senere endringer. Se [patologdata for RA, RH og UL](docs/PATOLOG-LAB-2026-11-04.md).
+Patolog kan hente Radiumhospitalet, Rikshospitalet og Ullevål samlet med et
+kommaseparert Lab-felt. LVMS filtrerer rapporten på ankomstdato. For å oppdatere
+nye svar og rettelser på eldre prøver kan ønsket ankomstperiode importeres manuelt.
 
 ```text
 Valgt datarot/

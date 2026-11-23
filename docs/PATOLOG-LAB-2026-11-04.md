@@ -1,5 +1,8 @@
 # Patologdata for RA, RH og UL – 4. november 2026
 
+Oppdateringsstrategien nedenfor beskriver leveransen 4. november. Se
+[enhetsfiler og drift](APP-OPPSETT.md) for gjeldende henteperiode.
+
 Patolog bruker rapporten `PAT-TID-STØP-SNITT-OU`. Råfilen er en semikolondelt
 Windows-1252-fil med blant annet `Prøvenummer`, `Lab`, `Prosess`, `Ankomsttid`,
 `GlassId`, `Ferdig farget`, `Godkjent dato` og signeringer. Excel-innpakning som

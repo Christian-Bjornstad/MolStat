@@ -95,7 +95,7 @@ def test_extended_filter_rebuilds_legacy_history_and_resumes_after_interruption(
         return 0
 
     fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / "lvms.json", sensitive_root=tmp_path,
-        work_root=tmp_path / "work", units=(unit,), run_batch=runner,
+        work_root=tmp_path / "work", units=(unit,), run_batch=runner, sleep=lambda _: None,
         today=lambda: date(2026, 10, 21), history_from=date(2026, 8, 1))
     with pytest.raises(InterruptedError):
         fetcher.fetch_statistics(("lege",))
@@ -103,10 +103,8 @@ def test_extended_filter_rebuilds_legacy_history_and_resumes_after_interruption(
     calls.clear()
     interrupt[0] = False
     fetched = fetcher.fetch_statistics(("lege",))["lege"]
-    assert calls[0].interval.created_from == date(2026, 8, 29)
     assert [(j.interval.created_from, j.interval.created_to) for j in calls] == [
-        (date(2026, 8, 29), date(2026, 10, 21)),
-        (date(2026, 8, 29), date(2026, 8, 31)),
+        *[(date(2026, 9, 1), date(2026, 10, 21))] * 3,
         (date(2026, 9, 1), date(2026, 9, 30)),
         (date(2026, 10, 1), date(2026, 10, 21))]
     assert all(job.laboratory == LABS for job in calls)
@@ -116,9 +114,12 @@ def test_extended_filter_rebuilds_legacy_history_and_resumes_after_interruption(
     calls.clear()
     fetcher.fetch_statistics(("lege",))
     assert [(j.interval.created_from, j.interval.created_to) for j in calls] == [
-        (date(2026, 10, 19), date(2026, 10, 21))]
+        (date(2026, 10, 21), date(2026, 10, 21))]
     data = flow.read_archive(tmp_path / "data/raw/statistics/lege", as_of=datetime(2026, 10, 21, 12))
-    assert len(data["Prøver"]) == 12
+    assert len(data["Prøver"]) == 9
+    assert {item["AnkomstDato"] for item in data["Prøver"]} == {
+        date(2026, 8, 1), date(2026, 9, 1), date(2026, 10, 1),
+    }
     assert {row["Lab"] for row in data["Prøver"]} == set(LABS.split(","))
 
 
@@ -143,8 +144,12 @@ def test_partial_manual_scope_does_not_skip_missing_historical_months(tmp_path):
     assert jobs[0].interval.created_from == date(2026, 8, 1)
 
 
-def test_large_three_lab_month_splits_into_at_most_five_day_parts(tmp_path):
+def test_large_incremental_three_lab_month_splits_into_at_most_five_day_parts(tmp_path):
     unit = definition(tmp_path).unit
+    previous = tmp_path / "previous.csv"
+    export(previous, date(2026, 10, 1))
+    RawArchive(tmp_path).store(previous, ReportRequest("statistics", "lege", flow.STEM,
+        date(2026, 10, 1), date(2026, 10, 1), archive_scope=unit.reports[0].archive_scope))
     successful = []
 
     def runner(config, jobs_path, keys, **kwargs):
@@ -167,3 +172,59 @@ def test_large_three_lab_month_splits_into_at_most_five_day_parts(tmp_path):
     assert all((right.created_from - left.created_to).days == 1
                for left, right in zip(successful, successful[1:]))
     assert len(flow.validate_month(source, request.date_from, request.date_to, laboratory=LABS)) == 3 * len(successful)
+
+
+def test_bootstrap_tries_year_six_months_three_months_then_calendar_months(tmp_path):
+    unit = definition(tmp_path).unit
+    calls = []
+
+    def runner(config, jobs_path, keys, **kwargs):
+        (job,) = load_report_jobs(jobs_path)
+        start, end = job.interval.created_from, job.interval.created_to
+        calls.append((start, end))
+        if (end - start).days >= 31:
+            kwargs["error_reporter"](RunFailure("LVMS_TIMEOUT", "report_download", retryable=True))
+            return 2
+        export(kwargs["repository_root"] / "rådata" / batch_filename(job), start)
+        return 0
+
+    fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / "lvms.json", sensitive_root=tmp_path,
+        work_root=tmp_path / "work", units=(unit,), run_batch=runner, sleep=lambda _: None,
+        today=lambda: date(2025, 1, 7))
+    (request, source), = fetcher.fetch_statistics(("lege",))["lege"]
+    archived = RawArchive(tmp_path).store(source, request)
+
+    assert calls[:10] == [
+        *[(date(2024, 1, 1), date(2024, 12, 31))] * 3,
+        *[(date(2024, 1, 1), date(2024, 6, 30))] * 3,
+        *[(date(2024, 1, 1), date(2024, 3, 31))] * 3,
+        (date(2024, 1, 1), date(2024, 1, 31)),
+    ]
+    assert calls[10] == (date(2024, 2, 1), date(2024, 2, 29))
+    assert [start for start, _ in calls[9:]] == [
+        *(date(2024, month, 1) for month in range(1, 13)), date(2025, 1, 1),
+    ]
+    assert len(flow.read_archive(archived.path.parent)["Prøver"]) == 3 * 13
+
+
+@pytest.mark.parametrize("code,retryable,attempts", [
+    ("CANCELLED", False, 1),
+    ("DOWNLOAD_INCOMPLETE", False, 1),
+    ("LVMS_TIMEOUT", True, 3),
+])
+def test_bootstrap_stops_on_one_month_or_unsafe_failure(tmp_path, code, retryable, attempts):
+    calls = []
+
+    def runner(config, jobs_path, keys, **kwargs):
+        (job,) = load_report_jobs(jobs_path)
+        calls.append(job.interval)
+        kwargs["error_reporter"](RunFailure(code, "report_download", retryable=retryable))
+        return 130 if code == "CANCELLED" else 2
+
+    fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / "lvms.json", sensitive_root=tmp_path,
+        work_root=tmp_path / "work", units=(definition(tmp_path).unit,), run_batch=runner,
+        sleep=lambda _: None, today=lambda: date(2024, 1, 31))
+    with pytest.raises(RunFailure, match=code):
+        fetcher.fetch_statistics(("lege",))
+    assert len(calls) == attempts
+    assert all((job.created_from, job.created_to) == (date(2024, 1, 1), date(2024, 1, 31)) for job in calls)

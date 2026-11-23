@@ -100,7 +100,10 @@ class UnitSettingsPanel(QWidget):
 
         capability = unit.capability("statistics")
         is_lege = unit.key == "lege"
-        self.workflow_hint = help_text("Uttrekk: PAT-TID-STØP-SNITT-OU. Henter én kalendermåned om gangen fra januar 2024 til dagens dato. Ingen andre patolograpporter hentes.")
+        self.workflow_hint = help_text(
+            "Uttrekk: PAT-TID-STØP-SNITT-OU. Oppdaterer fra siste arkiverte dato. "
+            "Første innlasting starter i januar 2024 med perioder på 12, 6, 3 eller 1 måned."
+        )
         self.workflow_hint.setVisible(is_lege)
         layout.addWidget(self.workflow_hint)
         layout.addStretch(1)
