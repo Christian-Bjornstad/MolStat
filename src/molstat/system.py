@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from .archive import RawArchive, remove_archived_download
@@ -12,6 +12,7 @@ from ._backlog.export import export_backlog_history
 from .backlog import BacklogProcessor
 from .database import MolStatDatabase
 from .excel_search import publish_search_workbook, read_excel_snapshot
+from .identity_check import verify_workbook_identity
 from .lvms.report import ReportRequest
 from .modules import DEFAULT_UNITS, JobKind, UnitRegistry
 from .publisher import SharePointPublisher
@@ -24,12 +25,14 @@ from .progress import emit_progress, plan_progress
 
 
 FetchedReport = tuple[ReportRequest, Path]
+# None is reserved for a confirmed LVMS no-rows dialog.
+StatisticsReport = tuple[ReportRequest, Path | None]
 
 
 @dataclass(frozen=True, slots=True)
 class CapabilityRun:
     unit_key: str
-    job_kind: JobKind
+    job_kind: JobKind | Literal["sample_counts"]
     summary: Mapping[str, object]
     error: BaseException | None = field(default=None, repr=False)
 
@@ -54,7 +57,7 @@ class MolStatSystem:
         work_root: Path,
         statistics_fetch: Callable[
             [Sequence[str] | None],
-            Mapping[str, Sequence[FetchedReport]],
+            Mapping[str, Sequence[StatisticsReport]],
         ],
         backlog_fetch: Callable[[], FetchedReport],
         backlog_publisher: SharePointPublisher | None = None,
@@ -64,6 +67,7 @@ class MolStatSystem:
         units: UnitRegistry = DEFAULT_UNITS,
         capability_errors: Mapping[tuple[str, JobKind], BaseException] | None = None,
         fetch_error: BaseException | None = None,
+        flow_sample_counts: Callable[[], Mapping[str, object]] | None = None,
     ) -> None:
         self.database = database
         self.archive = archive
@@ -82,21 +86,25 @@ class MolStatSystem:
         self.units = units
         self.capability_errors = dict(capability_errors or {})
         self.fetch_error = fetch_error
+        self.flow_sample_counts = flow_sample_counts
         self._pending_excel: list[tuple[str, JobKind]] | None = None
 
     def run_statistics(self) -> dict[str, int]:
         fetched = self.statistics_fetch(None)
-        total_rows = 0
+        totals = {"rows": 0, "units": len(fetched)}
         for unit_key, reports in fetched.items():
             summary = self._process_statistics(unit_key, reports)
-            total_rows += int(summary["rows"])
-        return {"rows": total_rows, "units": len(fetched)}
+            for key in ("rows", "empty_reports", "empty_units"):
+                if key in summary:
+                    totals[key] = totals.get(key, 0) + summary[key]
+        return totals
 
     def run_statistics_unit(self, unit_key: str) -> dict[str, int]:
         self.units.require(unit_key).capability("statistics")
         self._require_capability_ready(unit_key, "statistics")
         if self.fetch_error is not None:
             raise self.fetch_error
+        self._verify_registry_identity(unit_key)
         emit_progress(unit_key, 'statistics', 'fetching')
         fetched = self.statistics_fetch((unit_key,))
         if tuple(fetched) != (unit_key,):
@@ -108,14 +116,25 @@ class MolStatSystem:
     def _process_statistics(
         self,
         unit_key: str,
-        reports: Sequence[FetchedReport],
+        reports: Sequence[StatisticsReport],
     ) -> dict[str, int]:
         capability = self.units.require(unit_key).capability("statistics")
         self._require_capability_ready(unit_key, "statistics")
         processor = self.statistics_processors.get(unit_key)
         if processor is None:
             raise ValueError(f"Statistikkprosessor mangler for {unit_key}.")
-        archived = tuple(self._archive_and_remove(item) for item in reports)
+        self._verify_registry_identity(unit_key)
+        check_cancelled()
+        empty = [request for request, source in reports if source is None]
+        if empty and len(empty) == len(reports):
+            return {"rows": 0, "units": 1, "empty_reports": len(empty), "empty_units": 1}
+        archived = tuple(self._archive_and_remove((request, source))
+                         for request, source in reports if source is not None)
+        if empty:
+            from .statistics import report_archives
+            # One real archive per role selects the full revision-aware merge.
+            archived += tuple(report_archives(archived[0].parent, request.report_name)[-1]
+                              for request in empty)
         output_dir = self.work_root / unit_key / "statistics" / uuid4().hex
         check_cancelled()
         emit_progress(unit_key, 'statistics', 'processing')
@@ -141,6 +160,7 @@ class MolStatSystem:
         return {
             "rows": sum(int(value) for value in result.row_counts.values()),
             "units": 1,
+            **({"empty_reports": len(empty)} if empty else {}),
             "excel_published": excel_published,
         }
 
@@ -152,6 +172,7 @@ class MolStatSystem:
         self._require_capability_ready(unit_key, "backlog")
         if self.fetch_error is not None:
             raise self.fetch_error
+        self._verify_registry_identity(unit_key)
         fetch = getattr(self, "backlog_fetchers", {}).get(unit_key, self.backlog_fetch)
         processor = getattr(self, "backlog_processors", {}).get(unit_key, self.backlog_processor)
         publisher = getattr(self, "backlog_publishers", {}).get(unit_key, self.backlog_publisher)
@@ -207,6 +228,8 @@ class MolStatSystem:
         }
 
     def _refresh_capability_excel(self, unit_key: str, kind: JobKind) -> bool:
+        if unit_key not in {"hemato", "solide"}:
+            return False
         pending = getattr(self, "_pending_excel", None)
         if pending is not None:
             pending.append((unit_key, kind))
@@ -214,11 +237,18 @@ class MolStatSystem:
         emit_progress(unit_key, kind, 'excel')
         return self._refresh_excel_search()
 
+    def _verify_registry_identity(self, unit_key: str) -> None:
+        path = getattr(self, "excel_search_path", None)
+        if unit_key in {"hemato", "solide"} and path is not None:
+            retry_operation(lambda: verify_workbook_identity(self.database, path),
+                            stage="registry_identity_check")
+
     def _refresh_excel_search(self) -> bool:
         if self.excel_search_path is None:
             return False
         generated_at = self._excel_now()
         try:
+            self._verify_registry_identity("hemato")
             snapshot = retry_operation(
                 lambda: read_excel_snapshot(self.database, generated_at=generated_at),
                 stage="excel_search_snapshot",
@@ -274,8 +304,25 @@ class MolStatSystem:
             self.units.require(key)
         jobs = tuple((unit.key, capability.job_kind)
             for unit in self.units.active(enabled_units) for capability in unit.capabilities)
-        plan_progress(len(jobs))
-        return self._run_capabilities(jobs)
+        extra = getattr(self, "flow_sample_counts", None) if "flow" in enabled_units else None
+        plan_progress(len(jobs) + int(extra is not None))
+        results = self._run_capabilities(jobs)
+        if extra is None:
+            return results
+        check_cancelled()
+        emit_progress("flow", "sample_counts", "started")
+        try:
+            summary = extra()
+            check_cancelled()
+        except WriterLeaseLost:
+            raise
+        except Exception as error:
+            if isinstance(error, RunFailure) and error.code == "CANCELLED":
+                raise
+            emit_progress("flow", "sample_counts", "failed")
+            return (*results, CapabilityRun("flow", "sample_counts", {}, error))
+        emit_progress("flow", "sample_counts", "finished")
+        return (*results, CapabilityRun("flow", "sample_counts", summary))
 
     def run_job(
         self,
@@ -306,7 +353,7 @@ class MolStatSystem:
         emit_progress(unit, kind, 'finished')
         return tuple(
             replace(result, summary={**result.summary, "excel_published": published})
-            if "excel_published" in result.summary else result
+            if (result.unit_key, result.job_kind) in pending and "excel_published" in result.summary else result
             for result in results
         )
 

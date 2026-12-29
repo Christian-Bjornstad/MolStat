@@ -35,12 +35,12 @@ def test_workflow_job_requires_scoped_lab_and_processes():
         validate_report_job(raw | {"process_codes": []})
 
 
-def test_monthly_flow_backfill_then_only_recent_days_even_with_open_history(tmp_path):
-    import json
+def test_pathology_initializes_year_by_year_then_only_fetches_from_checkpoint(tmp_path):
     definition = load_unit_file(default_unit_file("lege"))
     unit = definition.unit
     report = unit.report_by_key("workflow")
     calls = []
+    today = date(2026, 10, 18)
     def runner(config, jobs_path, keys, **kwargs):
         job, = load_report_jobs(jobs_path)
         calls.append(job)
@@ -49,23 +49,34 @@ def test_monthly_flow_backfill_then_only_recent_days_even_with_open_history(tmp_
                sample=job.interval.created_from.isoformat())
         return 0
     fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / "lvms.json", sensitive_root=tmp_path,
-        work_root=tmp_path / "work", units_path=tmp_path / "units.json", backlog_report_path=tmp_path / "backlog.json",
-        run_batch=runner, today=lambda: date(2026, 10, 18), history_from=date(2026, 8, 1))
-    fetcher._backfill_flow_months(unit, date(2026, 10, 18))
+        work_root=tmp_path / "work", units=(unit,),
+        run_batch=runner, today=lambda: today)
+    from molstat.archive import RawArchive
+    fetched = fetcher.fetch_statistics(('lege',))['lege']
+    for request, source in fetched:
+        archived = RawArchive(tmp_path).store(source, request)
     assert [(j.interval.created_from, j.interval.created_to) for j in calls] == [
-        (date(2026, 8, 1), date(2026, 8, 31)), (date(2026, 9, 1), date(2026, 9, 30))]
-    assert all(j.laboratory == "OU-PAT-HIST-RA" and j.process_codes for j in calls)
+        (date(2024, 1, 1), date(2024, 12, 31)),
+        (date(2025, 1, 1), date(2025, 12, 31)),
+        (date(2026, 1, 1), date(2026, 10, 18))]
+    assert all(j.laboratory == report.laboratory and j.process_codes for j in calls)
+    assert len(flow.read_archive(archived.path.parent)["Prøver"]) == 3
     calls.clear()
-    fetcher._backfill_flow_months(unit, date(2026, 10, 18))
+    today = date(2027, 2, 2)
+    fetcher.fetch_statistics(('lege',))
     assert [(j.interval.created_from, j.interval.created_to) for j in calls] == [
-        (date(2026, 9, 28), date(2026, 9, 30))]
+        (date(2026, 10, 18), date(2027, 2, 2))]
 
 
-def test_populated_pathology_fetches_only_recent_days(tmp_path):
+def test_populated_pathology_fetches_only_from_the_last_archived_date(tmp_path):
+    import json
     from molstat.storage_layout import StorageLayout
     folder = StorageLayout(tmp_path).raw_root / 'statistics/lege'
     export(folder / f'{flow.STEM}__2026-10-01__2026-10-20.csv',
            arrival='01.10.2026 08:00')
+    unit = load_unit_file(default_unit_file('lege')).unit
+    (folder / f'{flow.STEM}__2026-10-01__2026-10-20.scope.json').write_text(
+        json.dumps({'archive_scope': unit.reports[0].archive_scope}), encoding='utf-8')
     jobs = []
     def runner(config, jobs_path, keys, **kwargs):
         job, = load_report_jobs(jobs_path)
@@ -75,10 +86,10 @@ def test_populated_pathology_fetches_only_recent_days(tmp_path):
         return 0
     fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / 'lvms.json', sensitive_root=tmp_path,
         work_root=tmp_path / 'work', units=(load_unit_file(default_unit_file('lege')).unit,),
-        run_batch=runner, today=lambda: date(2026, 10, 21))
+        run_batch=runner, today=lambda: date(2026, 10, 21), history_from=date(2026, 10, 1))
     result = fetcher.fetch_statistics(('lege',))['lege']
     assert len(jobs) == len(result) == 1
-    assert (jobs[0].interval.created_from, jobs[0].interval.created_to) == (date(2026, 10, 18), date(2026, 10, 21))
+    assert (jobs[0].interval.created_from, jobs[0].interval.created_to) == (date(2026, 10, 20), date(2026, 10, 21))
 
 
 def test_daily_pathology_snapshot_replaces_whole_arrival_window_and_keeps_history(tmp_path):
@@ -101,9 +112,14 @@ def test_daily_pathology_snapshot_replaces_whole_arrival_window_and_keeps_histor
 
 
 def test_pathology_overlap_at_month_boundary_never_restarts_history(tmp_path):
+    import json
     from molstat.storage_layout import StorageLayout
     folder = StorageLayout(tmp_path).raw_root / 'statistics/lege'
-    export(folder / f'{flow.STEM}__2026-10-01__2026-10-31.csv', arrival='01.10.2026 08:00')
+    export(folder / f'{flow.STEM}__2026-10-01__2026-10-31.csv', arrival='01.10.2026 08:00',
+           approved='02.10.2026 08:00')
+    unit = load_unit_file(default_unit_file('lege')).unit
+    (folder / f'{flow.STEM}__2026-10-01__2026-10-31.scope.json').write_text(
+        json.dumps({'archive_scope': unit.reports[0].archive_scope}), encoding='utf-8')
     jobs = []
     def runner(config, jobs_path, keys, **kwargs):
         job, = load_report_jobs(jobs_path)
@@ -114,11 +130,11 @@ def test_pathology_overlap_at_month_boundary_never_restarts_history(tmp_path):
         return 0
     fetcher = UnifiedLvmsFetcher(lvms_config_path=tmp_path / 'lvms.json', sensitive_root=tmp_path,
         work_root=tmp_path / 'work', units=(load_unit_file(default_unit_file('lege')).unit,),
-        run_batch=runner, today=lambda: date(2026, 11, 2))
+        run_batch=runner, today=lambda: date(2026, 11, 2), history_from=date(2026, 10, 1))
     result = fetcher.fetch_statistics(('lege',))['lege']
     assert [(j.interval.created_from, j.interval.created_to) for j in jobs] == [
-        (date(2026, 10, 29), date(2026, 10, 31)), (date(2026, 11, 1), date(2026, 11, 2))]
-    assert result[0][0].date_from == date(2026, 11, 1)
+        (date(2026, 10, 31), date(2026, 11, 2))]
+    assert result[0][0].date_from == date(2026, 10, 31)
 
 
 def test_archive_uses_latest_complete_month_snapshot_without_double_count(tmp_path):

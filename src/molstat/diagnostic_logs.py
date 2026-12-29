@@ -7,17 +7,19 @@ import tempfile
 import traceback
 from collections.abc import Iterator
 
+from .edition import app_folder
+
 
 def _directories(preferred: Path | None = None) -> Iterator[Path]:
     seen: set[Path] = set()
     local = str(os.environ.get("LOCALAPPDATA") or "").strip()
-    primary = (Path(local) if local else Path.home() / "AppData" / "Local") / "MolStat" / "logs"
+    primary = (Path(local) if local else Path.home() / "AppData" / "Local") / app_folder() / "logs"
     for directory in (preferred, primary):
         if directory is not None and directory not in seen:
             seen.add(directory)
             yield directory
     try:
-        temporary = Path(tempfile.gettempdir()) / "MolStat" / "logs"
+        temporary = Path(tempfile.gettempdir()) / app_folder() / "logs"
     except OSError:
         return
     if temporary not in seen:

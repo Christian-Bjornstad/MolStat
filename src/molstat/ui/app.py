@@ -32,6 +32,7 @@ from ..orchestrator import JobResult
 from ..failures import storage_failure
 from ..recovery import recovery_context, check_cancelled
 from ..progress import RunProgress, progress_context
+from .. import edition
 from ..schedule import daily_boundary, scheduled_trigger
 
 
@@ -95,7 +96,7 @@ class MainWindow(QMainWindow):
         self._elapsed_timer.setInterval(1000)
         self._elapsed_timer.timeout.connect(self._update_run_elapsed)
         self._history_database: Path | None = None
-        self.setWindowTitle("MolStat")
+        self.setWindowTitle("MolStat TEST" if edition.TEST_MODE else "MolStat")
         self.setWindowIcon(QIcon(str(asset_path("molstat.ico"))))
         self.setMinimumSize(1100, 720)
         self.resize(1280, 800)
@@ -113,6 +114,12 @@ class MainWindow(QMainWindow):
         self.stack.setObjectName("page-stack")
         self.overview = OverviewPage()
         self.settings_page = SettingsPage()
+        if edition.TEST_MODE:
+            for field in (self.settings_page.sensitive_root, self.settings_page.sharepoint_root):
+                field.parentWidget().setEnabled(False)
+            self.settings_page.daily_time.setDisabled(True)
+            self.settings_page.tabs.setTabVisible(2, False)
+            self.settings_page.tabs.setTabVisible(3, False)
         self._saved_enabled_units = {
             key for key, field in self.settings_page.enabled_fields.items()
             if field.isChecked()
@@ -158,11 +165,12 @@ class MainWindow(QMainWindow):
             "Kontroller Innstillinger og Diagnostikk." if self._configuration_error
             else "MolStat er klar."
         )
-        self._schedule_timer.start()
-        QTimer.singleShot(0, self._check_daily_schedule)
+        if not edition.TEST_MODE:
+            self._schedule_timer.start()
+            QTimer.singleShot(0, self._check_daily_schedule)
 
     def _check_daily_schedule(self) -> None:
-        if not self._schedule_timer.isActive():
+        if edition.TEST_MODE or not self._schedule_timer.isActive():
             return
         now = self._schedule_now()
         if self.orchestrator is None or not self._enabled_unit_keys():
@@ -195,6 +203,10 @@ class MainWindow(QMainWindow):
         subtitle = QLabel("Statistikk og driftsinnsikt")
         subtitle.setObjectName("brand-subtitle")
         subtitle.setWordWrap(True)
+        if edition.TEST_MODE:
+            brand.setText("MolStat TEST")
+            brand.setStyleSheet("background: #ffcb66; color: #342000; font-size: 20px; padding: 8px;")
+            subtitle.setText("Kun manuell kjøring i testområdet")
         layout.addWidget(brand)
         layout.addWidget(subtitle)
         layout.addSpacing(28)
@@ -206,6 +218,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.nav_settings)
         layout.addWidget(self.nav_import)
         layout.addWidget(self.nav_diagnostics)
+        if edition.TEST_MODE:
+            self.check_reports = _nav_button("Test «Ingen rader»", "check-reports")
+            self.check_reports.clicked.connect(self._check_reports)
+            layout.addWidget(self.check_reports)
         layout.addStretch(1)
         self.stop_button = QPushButton("Stopp kjøring")
         self.stop_button.setObjectName("stop-running-job")
@@ -257,7 +273,7 @@ class MainWindow(QMainWindow):
         if card is None or event.unit_key not in self._enabled_unit_keys():
             return
         self._live_stages[(event.unit_key, event.job_kind)] = event.stage
-        kind = 'Statistikk' if event.job_kind == 'statistics' else 'Restanse'
+        kind = {'statistics': 'Statistikk', 'backlog': 'Restanse', 'sample_counts': 'Prøveantall'}.get(event.job_kind, event.job_kind)
         message = f'{card.unit.display_name} · {kind} · {event.message}'
         self.overview.run_detail.setText(message)
         self.statusBar().showMessage(message)
@@ -266,7 +282,8 @@ class MainWindow(QMainWindow):
         detail = event.message
         if terminal:
             detail = 'Data behandlet' if event.stage == 'finished' else 'Se Diagnostikk'
-        card.set_capability_status(event.job_kind, state, detail)
+        if event.job_kind in card.capability_status_labels:
+            card.set_capability_status(event.job_kind, state, detail)
         failed = any(stage == 'failed' for (unit, _), stage in self._live_stages.items() if unit == event.unit_key)
         card.set_status('Delvis feil' if terminal and failed and state == 'Fullført' else state,
             f'{kind} ferdigbehandlet' if event.stage == 'finished' else detail)
@@ -341,7 +358,16 @@ class MainWindow(QMainWindow):
         worker.signals.progress.connect(self._retry_progress)
         QThreadPool.globalInstance().start(worker)
 
-    def _start_job(self, target: str, *, scheduled_for: str | None = None) -> None:
+    def _check_reports(self):
+        if not edition.TEST_MODE or self._workers or self.orchestrator is None:
+            return
+        from .report_check import ReportCheckDialog
+        dialog = ReportCheckDialog(self, self.settings_store)
+        if dialog.exec():
+            self._navigate(0)
+            self._start_job("report-check", runner=self.settings_store.report_check_runner(dialog.choice()))
+
+    def _start_job(self, target: str, *, scheduled_for: str | None = None, runner=None) -> None:
         if self._workers:
             return
         if self.orchestrator is None:
@@ -357,7 +383,7 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage("Kjøring pågår …")
         self._begin_run_progress('Starter kjøringen …')
-        worker = _JobWorker(self.orchestrator, target, scheduled_for=scheduled_for)
+        worker = _JobWorker(runner or self.orchestrator, target, scheduled_for=scheduled_for)
         self._workers.add(worker)
         self._refresh_run_button_states()
         worker.signals.finished.connect(
@@ -397,7 +423,9 @@ class MainWindow(QMainWindow):
         }.get(result.status, ('Feilet · se Diagnostikk', 'danger'))
         self.overview.run_detail.setText(label)
         set_tone(self.overview.run_detail, tone)
-        if not self._live_stages:
+        if result.status == "succeeded" and result.summary.get("empty_reports"):
+            self.overview.run_detail.setText(self._completion_detail(result.summary))
+        elif not self._live_stages:
             self.overview.run_count.setText(self._completion_detail(result.summary) if result.status == 'succeeded' else 'Ingen oppgaver ble bekreftet fullført')
         for (unit, kind), stage in self._live_stages.items():
             if stage not in {'finished', 'failed'}:
@@ -415,7 +443,11 @@ class MainWindow(QMainWindow):
         elif result.status == "succeeded":
             detail = self._completion_detail(result.summary)
             self._apply_capability_results(result, "Fullført", detail)
-            if result.kind != "excel":
+            if result.kind == "report-check":
+                message = detail if "dialog_detected" in result.summary else f"Simulering · {detail}"
+                self.overview.run_detail.setText(message)
+                self.overview.run_count.setText("Datotest i LVMS" if "dialog_detected" in result.summary else "Kun statistikk")
+            elif result.kind != "excel" and not self._all_empty(result.summary):
                 self.overview.cards["sharepoint"].set_status(
                     "Publisert" if result.kind != "publish" or result.summary.get("published") else "Ingen ventende filer",
                     "Siste handling ble fullført",
@@ -485,7 +517,26 @@ class MainWindow(QMainWindow):
             })
             self.overview.unit_cards[key].set_status(state, detail)
 
+    @staticmethod
+    def _all_empty(summary):
+        return bool(summary.get("empty_units")) and (
+            summary["empty_units"] == summary.get("capabilities", summary.get("units", 1))
+        )
+
     def _completion_detail(self, summary: dict[str, object]) -> str:
+        if summary.get("simulated"):
+            return "Simulering · " + self._completion_detail(
+                {key: value for key, value in summary.items() if key != "simulated"}
+            )
+        if "dialog_detected" in summary:
+            return ("LVMS viste «Ingen rader» · dialogen ble lukket" if summary["dialog_detected"]
+                    else "LVMS returnerte CSV · filen ble slettet")
+        if summary.get("empty_reports"):
+            if self._all_empty(summary):
+                return "Vellykket – ingen nye data"
+            return "Vellykket – enkelte rapporter uten nye data"
+        if "sample_count_days" in summary:
+            return f"{summary['sample_count_days']} dager publisert · {summary.get('sample_count_attempted', 0)} nye forsøk"
         capabilities = int(summary.get("capabilities", 0))
         if capabilities:
             return f"{capabilities} funksjoner fullført"
@@ -537,6 +588,8 @@ class MainWindow(QMainWindow):
             for key, card in self.overview.unit_cards.items()
             for capability in card.unit.capabilities
         }
+        if "flow" in self.overview.unit_cards:
+            current_capabilities.add(("flow", "sample_counts"))
         self._capability_outcomes = {
             key: outcome for key, outcome in self._capability_outcomes.items()
             if key in current_capabilities
@@ -584,6 +637,8 @@ class MainWindow(QMainWindow):
         running = {worker.target for worker in self._workers}
         self.stop_button.setEnabled(bool(running) and not any(worker.cancel.is_set() for worker in self._workers))
         enabled = self._enabled_unit_keys()
+        if edition.TEST_MODE:
+            self.check_reports.setEnabled(not running and bool(enabled) and self.orchestrator is not None)
         self.overview.run_all.setEnabled(not running and bool(enabled) and self.orchestrator is not None)
         self.overview.refresh_excel.setEnabled(not running and self.orchestrator is not None)
         self.overview.retry_publish.setEnabled(not running and self.orchestrator is not None)
@@ -613,7 +668,7 @@ class MainWindow(QMainWindow):
         values = self.settings_store.load_settings_fields()
         self._saved_daily_time = values.get("daily_time", "07:00")
         self.settings_page.daily_time.setTime(QTime.fromString(self._saved_daily_time, "HH:mm"))
-        self.overview.schedule_status.setText(f"Automatisk hver dag kl. {self._saved_daily_time} mens MolStat er åpent · PC-ens lokale tid.")
+        self.overview.schedule_status.setText("Automatikk er deaktivert i MolStat TEST." if edition.TEST_MODE else f"Automatisk hver dag kl. {self._saved_daily_time} mens MolStat er åpent · PC-ens lokale tid.")
         self.settings_page.sensitive_root.setText(values.get("sensitive_root", ""))
         self.settings_page.sharepoint_root.setText(values.get("sharepoint_root", ""))
         self.settings_page.lvms_url.setText(values.get("lvms_url", ""))

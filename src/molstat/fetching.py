@@ -14,13 +14,14 @@ import time
 from uuid import uuid4
 
 from .storage_layout import StorageLayout
-from .archive import RawArchive, remove_archived_download
+from .archive import RawArchive, read_archive_scope, remove_archived_download
 from .lvms.batch_runner import run_report_batch
 from .lvms.report import ReportRequest
 from .lvms.report_job import ReportInterval, ReportJob, batch_filename
 from .statistics import Unit, load_units
+from ._statistics.units import UnitReport
 from .failures import RunFailure, storage_failure
-from ._writer_lease import checkpoint_writer_lease
+from ._writer_lease import checkpoint_writer_lease, guarded_output
 from .recovery import check_cancelled, emit_retry, wait_before_retry, retry_operation, uncancellable_cleanup
 from .progress import emit_progress
 
@@ -30,7 +31,7 @@ _WINDOW = re.compile(
 )
 BACKLOG_FROM = date(2024, 1, 1)
 REPORT_TIMEOUT_SECONDS = 300
-MAX_REPORT_REQUESTS = 24
+MAX_CONSECUTIVE_REPORT_FAILURES = 24
 MAX_SPLIT_DEPTH = 8
 
 
@@ -75,9 +76,9 @@ class UnifiedLvmsFetcher:
     def fetch_statistics(
         self,
         unit_keys: Sequence[str] | None = None,
-    ) -> Mapping[str, Sequence[tuple[ReportRequest, Path]]]:
+    ) -> Mapping[str, Sequence[tuple[ReportRequest, Path | None]]]:
         today = self._today()
-        result: dict[str, tuple[tuple[ReportRequest, Path], ...]] = {}
+        result: dict[str, tuple[tuple[ReportRequest, Path | None], ...]] = {}
         configured = self.units if self.units is not None else load_units(self.units_path)
         by_key = {unit.key: unit for unit in configured}
         if unit_keys is None:
@@ -90,35 +91,32 @@ class UnifiedLvmsFetcher:
                 )
             selected = tuple(by_key[key] for key in unit_keys)
         for unit in selected:
-            if unit.profile == "lege" and any(r.job_key == "workflow" for r in unit.reports):
-                usernames = ()
-                start, _ = plan_window(self.sensitive_root, kind="statistics", unit=unit.key,
-                    report_name=unit.report_by_key("workflow").report_id,
-                    baseline=self.history_from, today=today)
-                self._backfill_flow_months(unit, today)
-                planned = [(unit.report_by_key("workflow"), max(start, today.replace(day=1)), today)]
-            elif unit.profile == "lege":
-                raise ValueError("Patolog krever et oppdatert workflow-oppsett i JSON.")
-            else:
-                usernames = ()
-                planned = []
-                for report in unit.reports:
-                    start, end = plan_window(
-                        self.sensitive_root, kind="statistics", unit=unit.key,
-                        report_name=report.report_id, baseline=self.history_from, today=today,
-                    )
-                    if end > _two_months_after(start):
-                        self._backfill_statistics_months(unit, report, start, end)
-                        start = max(start, end.replace(day=1))
-                    planned.append((report, start, end))
+            if unit.profile == "lege":
+                if not any(report.job_key == "workflow" for report in unit.reports):
+                    raise ValueError("Patolog krever et oppdatert workflow-oppsett i JSON.")
+                result[unit.key] = (self._fetch_pathology(unit, today),)
+                continue
+            planned = []
+            for report in unit.reports:
+                start, end = plan_window(
+                    self.sensitive_root, kind="statistics", unit=unit.key,
+                    report_name=report.report_id, baseline=self.history_from, today=today,
+                    monthly_overlap=unit.profile == "fish", archive_scope=report.archive_scope,
+                )
+                planned.append((report, start, end))
             jobs = tuple(
-                _statistics_job(unit, report, start, end, usernames=usernames)
+                _statistics_job(unit, report, start, end)
                 for report, start, end in planned
             )
-            if unit.profile == "lege":
-                sources = tuple(self._run_jobs((job,), unit.key)[0] for job in jobs)
-            else:
-                sources = self._run_jobs(jobs, unit.key)
+            scopes = {report.report_id: report.archive_scope for report, _, _ in planned}
+
+            def checkpoint(job: ReportJob, source: Path) -> None:
+                RawArchive(self.sensitive_root).store(source, ReportRequest(
+                    kind="statistics", unit=unit.key, report_name=job.output_stem,
+                    date_from=job.interval.created_from, date_to=job.interval.created_to,
+                    archive_scope=scopes[job.output_stem]))
+
+            sources = self._run_jobs(jobs, unit.key, on_confirmed=checkpoint)
             result[unit.key] = tuple(
                 (
                     ReportRequest(
@@ -127,6 +125,7 @@ class UnifiedLvmsFetcher:
                         report_name=report.report_id,
                         date_from=job.interval.created_from,
                         date_to=job.interval.created_to,
+                        archive_scope=report.archive_scope,
                     ),
                     source,
                 )
@@ -134,22 +133,61 @@ class UnifiedLvmsFetcher:
             )
         return result
 
-    def _backfill_flow_months(self, unit: Unit, today: date) -> None:
+    def _fetch_pathology(self, unit: Unit, today: date) -> tuple[ReportRequest, Path | None]:
         report = unit.report_by_key("workflow")
-        start, _ = plan_window(self.sensitive_root, kind="statistics", unit=unit.key,
-            report_name=report.report_id, baseline=self.history_from, today=today)
-        self._backfill_statistics_months(unit, report, start, today)
-
-    def _backfill_statistics_months(self, unit: Unit, report, start: date, today: date) -> None:
+        scope = report.archive_scope
+        folder = StorageLayout(self.sensitive_root).raw_root / "statistics" / unit.key
+        latest = _archived_through(folder, report.report_id, self.history_from, today, scope)
+        prefix = f".{report.report_id}.{scope or 'legacy'}.bootstrap-"
+        marker = next(folder.glob(f"{prefix}????-??-??"), None)
         archive = RawArchive(self.sensitive_root)
-        # Chunk only the missing interval, checkpointing each confirmed file so
-        # interrupted initial loads resume without requesting all history again.
-        while start < today.replace(day=1):
-            end = _month_end(start)
+
+        def request(job: ReportJob) -> ReportRequest:
+            return ReportRequest("statistics", unit.key, report.report_id,
+                                 job.interval.created_from, job.interval.created_to, archive_scope=scope)
+
+        if marker is not None and latest is not None:
+            target = date.fromisoformat(marker.name.removeprefix(prefix))
+            if latest >= target:
+                with guarded_output():
+                    retry_operation(lambda: marker.unlink(missing_ok=True), stage="pathology_bootstrap_complete")
+                marker = None
+
+        if marker is None and latest is not None:
+            job = _statistics_job(unit, report, max(self.history_from, latest), today)
+            source, = self._run_jobs((job,), unit.key,
+                                     on_confirmed=lambda part, path: archive.store(path, request(part)))
+            return request(job), source
+
+        # The final download is archived by the caller. Keep the initial target
+        # until the archive confirms it, so restarts resume in bootstrap mode.
+        if marker is None:
+            with guarded_output():
+                retry_operation(lambda: folder.mkdir(parents=True, exist_ok=True), stage="raw_archive_directory")
+                retry_operation((folder / f"{prefix}{today.isoformat()}").touch, stage="pathology_bootstrap_begin")
+
+        start = self.history_from if latest is None else latest + timedelta(days=1)
+        smaller_windows = iter((6, 3, 1))
+        months = 12
+        while True:
+            end = min(_calendar_window_end(start, months), today)
             job = _statistics_job(unit, report, start, end)
-            source = self._run_jobs((job,), unit.key)[0]
-            archive.store(source, ReportRequest(kind="statistics", unit=unit.key,
-                report_name=report.report_id, date_from=start, date_to=end))
+            try:
+                source, = self._run_jobs((job,), unit.key, split_on_failure=False)
+            except RunFailure as error:
+                if not error.retryable or error.code not in {"LVMS_TIMEOUT", "LVMS_FAILED"}:
+                    raise
+                # Near the end of history, multiple sizes can request the same dates.
+                for months in smaller_windows:
+                    if _calendar_window_end(start, months) < end:
+                        break
+                else:
+                    raise
+                emit_retry("lvms_pathology_smaller_window", error, error.attempt, 3, 0)
+                continue
+            if source is None or end == today:
+                return request(job), source
+            archive.store(source, request(job))
             remove_archived_download(source, self.sensitive_root)
             start = end + timedelta(days=1)
 
@@ -187,7 +225,9 @@ class UnifiedLvmsFetcher:
             source,
         )
 
-    def _run_jobs(self, jobs: tuple[ReportJob, ...], run_label: str) -> tuple[Path, ...]:
+    def _run_jobs(self, jobs: tuple[ReportJob, ...], run_label: str, *,
+                  on_confirmed: Callable[[ReportJob, Path], None] | None = None,
+                  split_on_failure: bool = True) -> tuple[Path | None, ...]:
         check_cancelled()
         checkpoint_writer_lease()
         run_root = self.work_root / f"{run_label}-{uuid4().hex}"
@@ -200,29 +240,38 @@ class UnifiedLvmsFetcher:
             if run_label != 'backlog':
                 emit_progress(run_label, 'statistics', 'fetching',
                     f'{job.interval.created_from:%d.%m.%Y}–{job.interval.created_to:%d.%m.%Y}')
-            parts = self._fetch_report_parts(job, run_root, budget=[0])
+            parts = self._fetch_report_parts(job, run_root, budget=[0], on_confirmed=on_confirmed,
+                                             split_on_failure=split_on_failure)
             check_cancelled()
+            if not parts:
+                sources.append(None)
+                continue
             destination = output / batch_filename(job)
             if len(parts) == 1:
                 _install_confirmed_report(parts[0], destination)
             else:
                 combine_report_parts(parts, destination)
-            sources.append(destination)
-        for job, source in zip(jobs, sources, strict=True):
             if job.laboratory:
                 from ._statistics.patolog_flow import validate_month
                 try:
-                    validate_month(source, job.interval.created_from, job.interval.created_to,
+                    validate_month(destination, job.interval.created_from, job.interval.created_to,
                                    laboratory=job.laboratory, processes=job.process_codes)
                 except ValueError as exc:
                     raise RunFailure("CSV_INVALID", "patolog/workflow/download") from exc
+            if len(parts) > 1 and on_confirmed is not None:
+                # Every part has a durable archive checkpoint and the merged
+                # output is complete. Keep parts on combine/validation failure.
+                for part in parts:
+                    remove_archived_download(part, self.sensitive_root)
+            sources.append(destination)
         return tuple(sources)
 
     def _fetch_report_parts(self, job: ReportJob, run_root: Path, *, budget: list[int],
-                            depth: int = 0) -> tuple[Path, ...]:
+                            depth: int = 0, split_on_failure: bool = True,
+                            on_confirmed: Callable[[ReportJob, Path], None] | None = None) -> tuple[Path, ...]:
         for attempt in range(1, 4):
             check_cancelled()
-            if budget[0] >= MAX_REPORT_REQUESTS:
+            if budget[0] >= MAX_CONSECUTIVE_REPORT_FAILURES:
                 raise RunFailure("LVMS_TIMEOUT", "report_attempt_limit", run_id=run_root.name)
             budget[0] += 1
             checkpoint_writer_lease()
@@ -232,14 +281,24 @@ class UnifiedLvmsFetcher:
             attempt_root.mkdir()
             jobs_path = _write_jobs(attempt_root / "jobs.json", (job,))
             failures: list[RunFailure] = []
+            empty = False
+
+            def mark_empty() -> None:
+                nonlocal empty
+                empty = True
+
             exit_code = self.run_batch(
                 self.lvms_config_path, jobs_path,
                 (job.job_key,), repository_root=attempt_root,
                 timeout_seconds=REPORT_TIMEOUT_SECONDS, error_reporter=failures.append,
+                **({"on_no_rows": mark_empty} if job.job_key != "backlog" else {}),
             )
             if exit_code == 0:
                 check_cancelled()
                 checkpoint_writer_lease()
+                if empty:
+                    budget[0] = 0
+                    return ()
                 source = attempt_root / "rådata" / batch_filename(job)
                 if not source.is_file():
                     raise RunFailure("DOWNLOAD_INCOMPLETE", "output_check", run_id=run_root.name)
@@ -252,6 +311,11 @@ class UnifiedLvmsFetcher:
                             stage="patolog_report_validate")
                     except ValueError as exc:
                         raise RunFailure("CSV_INVALID", "patolog/workflow/download") from exc
+                budget[0] = 0
+                if depth and on_confirmed is not None:
+                    # Preserve successful fallback windows before requesting the
+                    # next one, so an interruption can resume from this checkpoint.
+                    on_confirmed(job, source)
                 return (source,)
             error = failures[-1] if failures else RunFailure(
                 "CANCELLED" if exit_code == 130 else "LVMS_FAILED", "batch")
@@ -259,16 +323,21 @@ class UnifiedLvmsFetcher:
             if not error.retryable:
                 raise error
             transient_lvms = error.code in {"LVMS_TIMEOUT", "LVMS_FAILED", "LVMS_FORM"}
-            can_split = (transient_lvms and job.interval.created_from < job.interval.created_to
+            can_split = (split_on_failure and transient_lvms and job.interval.created_from < job.interval.created_to
                          and depth < MAX_SPLIT_DEPTH)
-            if can_split and attempt == 2:
+            calendar_parts = _calendar_parts(job.interval) if can_split else ()
+            if can_split and (calendar_parts or attempt == 2):
                 check_cancelled()
                 emit_retry("lvms_report_split", error, attempt, 3, 0)
-                midpoint = job.interval.created_from + (job.interval.created_to - job.interval.created_from) // 2
-                left = replace(job, interval=ReportInterval(job.interval.created_from, midpoint))
-                right = replace(job, interval=ReportInterval(midpoint + timedelta(days=1), job.interval.created_to))
-                return (*self._fetch_report_parts(left, run_root, budget=budget, depth=depth + 1),
-                        *self._fetch_report_parts(right, run_root, budget=budget, depth=depth + 1))
+                if not calendar_parts:
+                    midpoint = job.interval.created_from + (job.interval.created_to - job.interval.created_from) // 2
+                    calendar_parts = (ReportInterval(job.interval.created_from, midpoint),
+                                      ReportInterval(midpoint + timedelta(days=1), job.interval.created_to))
+                parts = []
+                for interval in calendar_parts:
+                    parts.extend(self._fetch_report_parts(replace(job, interval=interval), run_root,
+                        budget=budget, depth=depth + 1, on_confirmed=on_confirmed))
+                return tuple(parts)
             if attempt == 3:
                 raise error
             delay = (5.0, 15.0)[attempt - 1]
@@ -277,7 +346,7 @@ class UnifiedLvmsFetcher:
         raise AssertionError("Unreachable report attempt state")
 
 
-def _statistics_job(unit: Unit, report, created_from: date, created_to: date, *, usernames: tuple[str, ...] = ()) -> ReportJob:
+def _statistics_job(unit: Unit, report: UnitReport, created_from: date, created_to: date, *, usernames: tuple[str, ...] = ()) -> ReportJob:
     return ReportJob(
         job_key=report.job_key,
         report_type="PRODSTAT",
@@ -298,10 +367,28 @@ def _month_end(month: date) -> date:
     return next_month - timedelta(days=1)
 
 
-def _two_months_after(start: date) -> date:
-    year, month = divmod(start.year * 12 + start.month - 1 + 2, 12)
-    target = date(year, month + 1, 1)
-    return target.replace(day=min(start.day, _month_end(target).day))
+def _calendar_window_end(start: date, months: int) -> date:
+    year, month = divmod(start.year * 12 + start.month - 1 + months - 1, 12)
+    return _month_end(date(year, month + 1, 1))
+
+
+def _calendar_parts(interval: ReportInterval) -> tuple[ReportInterval, ...]:
+    """Split a failed long request at year boundaries, then at month boundaries."""
+    start, end = interval.created_from, interval.created_to
+    by_year = start.year != end.year
+    if not by_year and start.month == end.month:
+        return ()
+    parts = []
+    while start <= end:
+        stop = min(end, date(start.year, 12, 31) if by_year else _month_end(start))
+        parts.append(ReportInterval(start, stop))
+        start = stop + timedelta(days=1)
+    return tuple(parts)
+
+
+def _one_month_before(value: date) -> date:
+    previous_month = value.replace(day=1) - timedelta(days=1)
+    return previous_month.replace(day=min(value.day, previous_month.day))
 
 
 def combine_report_parts(parts: Sequence[Path], destination: Path) -> None:
@@ -457,18 +544,39 @@ def plan_window(
     baseline: date,
     today: date,
     report_name: str | None = None,
+    monthly_overlap: bool = False,
+    archive_scope: str = "",
 ) -> tuple[date, date]:
     archive = StorageLayout(sensitive_root).raw_root / kind / unit
-    completed: list[date] = []
+    latest = _archived_through(archive, report_name, baseline, today, archive_scope)
+    if latest is None:
+        return baseline, today
+    start = _one_month_before(latest) if monthly_overlap else latest - timedelta(days=2)
+    return max(baseline, start), today
+
+
+def _archived_through(
+    archive: Path, report_name: str | None, baseline: date, today: date, archive_scope: str
+) -> date | None:
+    intervals: list[tuple[date, date]] = []
     if archive.is_dir():
         for path in archive.glob("*.csv"):
             if report_name is not None and path.name.partition("__")[0] != report_name:
+                continue
+            if archive_scope and read_archive_scope(path) != archive_scope:
                 continue
             match = _WINDOW.search(path.name)
             if match is not None:
                 start, end = date.fromisoformat(match.group(1)), date.fromisoformat(match.group(2))
                 if start <= end <= today:
-                    completed.append(end)
-    if not completed:
-        return baseline, today
-    return max(baseline, max(completed) - timedelta(days=2)), today
+                    intervals.append((start, end))
+    if not archive_scope:
+        return max((end for _, end in intervals), default=None)
+    # A recent manual import cannot stand in for missing older months.
+    # Only a contiguous confirmed history advances the scoped checkpoint.
+    latest = baseline - timedelta(days=1)
+    for start, end in sorted(intervals):
+        if (start - latest).days > 1:
+            break
+        latest = max(latest, end)
+    return latest if latest >= baseline else None

@@ -1,6 +1,6 @@
 # MolStat på jobb-PC
 
-## Oppdatering 29. oktober 2026
+## Oppdatering 30. oktober 2026
 
 Bytt hele programmappen med den nye pakken; behold den lokale innstillingsfilen og eksisterende datarot. Lukk alle andre MolStat-vinduer og vent til jobber er ferdige før første oppstart.
 
@@ -8,7 +8,7 @@ Velg Innstillinger, datarot, SharePoint-mappe og LVMS-adresse. For hver aktiv en
 
 Hvis en tidligere innstilling peker på en generert config-kopi, velg originalfilen på nytt før den gamle config-mappen ryddes. Originalens tidligere plassering kan ikke gjettes sikkert.
 
-Alle statistikkenheter henter fra siste arkiverte sluttdato minus to dager til i dag, separat for hver rapport. Bare rapporter uten råarkiv starter i januar 2024. Manglende statistikk over to kalendermåneder hentes én kalendermåned om gangen for Hemato, Solide, Flow, FISH og Preanalyse; Patolog bruker alltid månedsavgrensede uttrekk. Bekreftede måneder arkiveres underveis, slik at neste forsøk kan fortsette etter avbrudd. Restanse bruker fortsatt hele perioden og får ikke denne månedsplanleggingen. Oversikt viser aktiv enhet og trinn, en fremdriftslinje med antall ferdigbehandlede oppgaver og medgått tid.
+Patolog henter fra siste arkiverte sluttdato, inkludert selve sluttdagen. Første innlasting for valgt lab- og prosessfilter starter i januar 2024 med 12 måneder om gangen. Ved forbigående LVMS-feil prøves 6, 3 og deretter 1 måned. Bekreftede perioder arkiveres underveis, slik at neste forsøk kan fortsette etter avbrudd. FISH bruker én kalendermåneds overlapp. Hemato, Solide, Flow og Preanalyse bruker to dagers overlapp. Restanse bruker hele perioden fra januar 2024. Oversikt viser aktiv enhet og trinn, fullførte oppgaver og medgått tid. Se [enhetsfiler og drift](docs/APP-OPPSETT.md).
 
 Statistikkbehandlingen skriver ikke lenger hele registerhistorikken på nytt hver dag. Første kjøring med den nye versjonen kan fortsatt gjøre én full registerinnhenting for å etablere et sikkert kontrollpunkt. Deretter importeres bare nye eller endrede råarkiver. Power BI-filene og Excel-søket beholder komplett historikk. En samlet kjøring oppdaterer Excel én gang etter siste deljobb. Se [målinger og begrensninger](docs/YTELSE.md).
 
@@ -16,7 +16,7 @@ Statistikkbehandlingen skriver ikke lenger hele registerhistorikken på nytt hve
 
 Start MolStat som vanlig med MOLSTAT_START.cmd og la vinduet være åpent, gjerne minimert. Velg klokkeslett med timer og minutter i **Innstillinger → Automatikk → Daglig kl.**, og trykk **Valider og lagre**. Standard er 07:00. Endringen tas i bruk uten omstart og beholdes ved neste oppstart og overføring av innstillinger. Et nytt tidspunkt starter en ny kjøring uavhengig av tidligere kjøringer samme dag. Har appen kjørt kl. 07:00, kan du for eksempel lagre 09:15 og få en ny kjøring kl. 09:15.
 
-Programmet kjører statistikk og restanse for alle lagrede, aktive enheter hver dag fra valgt tidspunkt, med behandling, SharePoint-publisering og Excel-søk. Oversikt viser status for automatikken. Ingen ekstra exe, Windows-oppgave eller administratorrettighet kreves for tidsstyringen.
+Programmet kjører statistikk og restanse for alle lagrede, aktive enheter hver dag fra valgt tidspunkt, med behandling og SharePoint-publisering. Bare Hemato og Solide utløser oppdatering av Excel-søk, også ved manuell kjøring/import. Oversikt viser status for automatikken. Ingen ekstra exe, Windows-oppgave eller administratorrettighet kreves for tidsstyringen.
 
 PC-en må være på og våken, med norsk tidssone og tilgang til LVMS, datarot og SharePoint. Skjermen kan være av. Programmet kan ikke kjøre mens PC-en sover eller er slått av; dagens kjøring tas igjen når MolStat er tilgjengelig etter valgt tidspunkt. Tiden kontrolleres ved oppstart og hvert 30. sekund. Pågående arbeid får fullføre først. Vanlig LVMS-innlogging og nettlesertilgang må fortsatt fungere.
 
@@ -72,4 +72,4 @@ LVMS-leseren håndterer kommentarer over flere linjer med uescapede anførselste
 
 Ved manuell FISH-import kontrolleres perioden mot analysebestilling, slik LVMS-feltet «analyse opprettet» gjør. Prøvens egen opprettelsesdato kan være eldre eller mangle uten at en gyldig FISH-bestilling avvises. Oppgi fortsatt den faktiske fra-/til-perioden som ble valgt i LVMS.
 
-Ved statistikkimport oppgis perioden som faktisk ble valgt i LVMS. Et femdagersuttrekk kan overlappe to dager som allerede finnes: helt identiske rader fjernes ved sammenslåing, og historikken beholdes. Datoene gjettes eller omskrives ikke. For Hemato, Solide, Flow, FISH og Preanalyse kan begge versjonene beholdes hvis samme post har fått nye verdier mellom ulike, overlappende perioder; dette er ikke en generell oppdatering etter prøvenummer. Et korrigert uttrekk for nøyaktig samme fra-/til-periode erstatter derimot tidligere revisjoner av den perioden i behandlingen. Patolog tillater også noen få dager og perioder over månedsskifter: det nyeste uttrekket erstatter alle rader i sin ankomstperiode, og øvrig historikk beholdes. Gamle Patolog-saker utenfor den automatiske overlappen oppdateres ved et nytt manuelt uttrekk for ønsket periode. Restanse krever hele perioden fra 01.01.2024 til i dag.
+Ved statistikkimport oppgis perioden som faktisk ble valgt i LVMS. Et femdagersuttrekk kan overlappe to dager som allerede finnes: helt identiske rader fjernes ved sammenslåing, og historikken beholdes. Datoene gjettes eller omskrives ikke. For Hemato, Solide, Flow og Preanalyse kan begge versjonene beholdes hvis samme post har fått nye verdier mellom ulike, overlappende perioder; dette er ikke en generell oppdatering etter prøvenummer. Et korrigert uttrekk for nøyaktig samme fra-/til-periode erstatter derimot tidligere revisjoner av den perioden i behandlingen. FISH bruker nyeste uttrekk for hele sin analysebestillingsperiode, slik at endrede resultater ikke telles dobbelt ved månedlig overlapp. Patolog tillater også noen få dager og perioder over månedsskifter: det nyeste uttrekket erstatter alle rader i sin ankomstperiode, og øvrig historikk beholdes. Gamle Patolog-saker utenfor den automatiske overlappen oppdateres ved et nytt manuelt uttrekk for ønsket periode. Restanse krever hele perioden fra 01.01.2024 til i dag.

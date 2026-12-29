@@ -74,13 +74,13 @@ class UnitCard(QFrame):
         self.capability_status_labels: dict[str, QLabel] = {}
         self.capability_status_layout = QVBoxLayout()
         self.capability_status_layout.setSpacing(6)
-        for capability in unit.capabilities:
+        for kind in tuple(item.job_kind for item in unit.capabilities) + (("sample_counts",) if unit.key == "flow" else ()):
             label = QLabel()
-            label.setObjectName(f"status-{unit.key}-{capability.job_kind}")
+            label.setObjectName(f"status-{unit.key}-{kind}")
             label.setProperty("capabilityStatus", True)
             label.setWordWrap(True)
             label.hide()
-            self.capability_status_labels[capability.job_kind] = label
+            self.capability_status_labels[kind] = label
             self.capability_status_layout.addWidget(label)
         layout.addLayout(self.capability_status_layout)
         layout.addStretch(1)
@@ -118,20 +118,22 @@ class UnitCard(QFrame):
         self.capability_label.setText(" + ".join(names[item.job_kind] for item in unit.capabilities)
                                       or "Ingen funksjoner konfigurert")
         kinds = {item.job_kind for item in unit.capabilities}
+        if unit.key == "flow":
+            kinds.add("sample_counts")
         for kind in tuple(self.capability_status_labels):
             if kind not in kinds:
                 label = self.capability_status_labels.pop(kind)
                 self.capability_status_layout.removeWidget(label)
                 label.deleteLater()
-        for capability in unit.capabilities:
-            if capability.job_kind in self.capability_status_labels:
+        for kind in tuple(item.job_kind for item in unit.capabilities) + (("sample_counts",) if unit.key == "flow" else ()):
+            if kind in self.capability_status_labels:
                 continue
             label = QLabel()
-            label.setObjectName(f"status-{unit.key}-{capability.job_kind}")
+            label.setObjectName(f"status-{unit.key}-{kind}")
             label.setProperty("capabilityStatus", True)
             label.setWordWrap(True)
             label.hide()
-            self.capability_status_labels[capability.job_kind] = label
+            self.capability_status_labels[kind] = label
             self.capability_status_layout.addWidget(label)
         self.run_button.setText(f"Kjør {unit.display_name}")
         self.run_button.setAccessibleName(f"Kjør alle funksjoner for {unit.display_name}")
@@ -159,7 +161,7 @@ class UnitCard(QFrame):
         label = self.capability_status_labels.get(job_kind)
         if label is None:
             return
-        name = {"statistics": "Statistikk", "backlog": "Restanse"}.get(job_kind, job_kind)
+        name = {"statistics": "Statistikk", "backlog": "Restanse", "sample_counts": "Prøveantall"}.get(job_kind, job_kind)
         label.setText(f"{name} · {state}" + (f" — {detail}" if detail else ""))
         label.setToolTip(detail)
         set_tone(label, status_tone(state))

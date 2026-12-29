@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -13,6 +12,7 @@ import stat
 from threading import Event
 from urllib.parse import urlparse
 
+from . import edition
 from .archive import RawArchive
 from .storage_layout import StorageLayout, prepare_storage_layout
 from .backlog import BacklogProcessor, CsvContract, CsvImportError
@@ -39,6 +39,9 @@ from ._writer_lease import guarded_output, WriterLeaseLost
 
 class DefaultServices:
     def __init__(self, settings_path: Path) -> None:
+        if edition.TEST_MODE:
+            settings_path = edition.local_root() / "settings.json"
+            edition.check_local(settings_path)
         self.settings_path = settings_path
         self._diagnostics: deque[str] = deque(maxlen=100)
         self._diagnostic_log_directory: Path | None = None
@@ -47,9 +50,14 @@ class DefaultServices:
         self._settings_exist = settings_path.is_file()
         self._settings_load_error: str | None = None
         self.settings = MolStatSettings(sensitive_root=Path("."))
+        if edition.TEST_MODE:
+            data, output = edition.test_roots()
+            self.settings = MolStatSettings(sensitive_root=data, sharepoint_root=output)
         if self._settings_exist:
             try:
-                self.settings = MolStatSettings.load(settings_path)
+                loaded = MolStatSettings.load(settings_path)
+                edition.validate_settings(loaded)
+                self.settings = loaded
             except (ValueError, OSError) as exc:
                 self._settings_exist = False
                 self._settings_load_error = "Innstillingsfilen kunne ikke leses. Originalfilen er bevart. Rett opp eller importer innstillinger."
@@ -61,7 +69,8 @@ class DefaultServices:
 
         application = create_application(self.settings_path)
         try:
-            retire_legacy_launchers()
+            if not edition.TEST_MODE:
+                retire_legacy_launchers()
         except OSError as error:
             self._record_job_failure("legacy_automation_cleanup_failed", error)
             self._diagnostics.append("Gamle Windows-startere kunne ikke fjernes. Deaktiver gamle MolStat-oppgaver i Oppgaveplanlegging.")
@@ -123,6 +132,8 @@ class DefaultServices:
         return 0
 
     def auto(self) -> int:
+        if edition.TEST_MODE:
+            return 2
         if not self._settings_exist:
             print(json.dumps({"status": "failed", "message": "Konfigurer MolStat først."}, ensure_ascii=False))
             return 2
@@ -161,6 +172,7 @@ class DefaultServices:
         return database
 
     def _require_sensitive_root(self) -> None:
+        edition.validate_settings(self.settings)
         details = retry_operation(self.settings.sensitive_root.stat, stage="storage_root")
         if not stat.S_ISDIR(details.st_mode):
             raise ValueError("K-sensitiv mappe er ikke tilgjengelig. Ingen erstatningsdatabase opprettes.")
@@ -204,7 +216,7 @@ class DefaultServices:
             for key, error in definition_errors.items()
             for capability in registry.require(key).capabilities
         }
-        local_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "MolStat"
+        local_root = edition.local_root()
         database = self._database()
         fetcher, fetch_error = None, None
         if require_lvms:
@@ -258,6 +270,24 @@ class DefaultServices:
             # Preserve the default no-argument hook for existing integrations.
             backlog_fetchers[key] = (backlog_fetch if key == "hemato" or fetcher is None else
                                     lambda unit=key: fetcher.fetch_backlog(unit))
+        def flow_sample_counts():
+            from ._statistics.flow_sample_daily import run_daily_counts
+            from .lvms.flow_sample_adapter import FlowSampleAdapter
+            from .lvms.config import load_app_config
+
+            if fetch_error is not None:
+                raise fetch_error
+            if "flow" in definition_errors:
+                raise definition_errors["flow"]
+            config = load_app_config(lvms_config, repository_root=Path(__file__).resolve().parents[2])
+            return run_daily_counts(
+                StorageLayout(self.settings.sensitive_root).processed_root / "flow" / "sample_counts",
+                self.settings.sharepoint_root / registry.require("flow").capability("statistics").sharepoint_folder,
+                FlowSampleAdapter(replace(config,
+                    profile_directory=config.profile_directory.parent / 'flow-sample-profile',
+                    download_directory=config.download_directory / 'flow-sample')), today=date.today(),
+            )
+
         system = MolStatSystem(
             database=database, archive=RawArchive(self.settings.sensitive_root),
             statistics_processors=statistics_processors,
@@ -271,6 +301,7 @@ class DefaultServices:
             units=registry,
             capability_errors=capability_errors,
             fetch_error=fetch_error,
+            flow_sample_counts=flow_sample_counts if require_lvms and require_statistics else None,
         )
         system.backlog_processors = backlog_processors
         system.backlog_publishers = backlog_publishers
@@ -326,6 +357,18 @@ class DefaultServices:
             runners,
             owner=socket.gethostname() or "molstat-pc",
             daily_time=self.settings.daily_time,
+            failure_reporter=self._record_job_failure,
+            retry_reporter=self.record_retry,
+        )
+
+    def report_check_runner(self, choice):
+        if not edition.TEST_MODE:
+            raise ValueError("Bare tilgjengelig i MolStat TEST.")
+        from .empty_report_test import check_reports
+        return MolStatOrchestrator(
+            self._last_system.database,
+            {"report-check": lambda: check_reports(self, choice)},
+            owner=socket.gethostname() or "molstat-test",
             failure_reporter=self._record_job_failure,
             retry_reporter=self.record_retry,
         )
@@ -397,9 +440,9 @@ class DefaultServices:
     def load_settings_fields(self) -> dict[str, str]:
         if not self._settings_exist:
             fields = {
-                "sensitive_root": "",
+                "sensitive_root": str(self.settings.sensitive_root) if edition.TEST_MODE else "",
                 "daily_time": self.settings.daily_time,
-                "sharepoint_root": "",
+                "sharepoint_root": str(self.settings.sharepoint_root) if edition.TEST_MODE else "",
                 "lvms_url": "",
             }
             fields.update(
@@ -537,6 +580,7 @@ class DefaultServices:
                 == "true"
             ),
         )
+        edition.validate_settings(updated)
         errors = updated.validate()
         if errors:
             raise ValueError(errors[0])
@@ -572,10 +616,13 @@ class DefaultServices:
         self._capability_readiness.clear()
 
     def export_settings(self, path: Path) -> None:
+        if edition.TEST_MODE:
+            raise ValueError("Eksport av testinnstillinger er deaktivert.")
         self.settings.export_to(path)
 
     def import_settings(self, path: Path) -> tuple[str, ...]:
         imported = MolStatSettings.import_from(path)
+        edition.validate_settings(imported)
         for key, source in imported.backlog_config_paths.items():
             if source.is_file():
                 load_backlog_file(source, key)
@@ -594,6 +641,18 @@ class DefaultServices:
 
     def _ensure_lvms_config(self, local_root: Path) -> Path:
         path = self.settings.lvms_config_path or local_root / "lvms-config.json"
+        if edition.TEST_MODE:
+            edition.validate_settings(self.settings)
+            for name in ("lvms-config.json", "edge-profile", "downloads", "flow-sample-profile", "downloads/flow-sample"):
+                edition.check_local(local_root / name)
+            if not self.settings.lvms_url:
+                raise ValueError("LVMS-adresse mangler.")
+            write_json(path, {
+                "landing_url": self.settings.lvms_url,
+                "profile_directory": str(local_root / "edge-profile"),
+                "download_directory": str(local_root / "downloads"),
+            })
+            return path
         if path.exists():
             payload = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(payload, dict):

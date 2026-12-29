@@ -29,6 +29,7 @@ from molstat.lvms.cdp import (
 )
 from molstat.lvms.config import AppConfig, load_app_config
 from molstat.lvms.dom_actions import DocumentDomActions
+from molstat.lvms.dialogs import no_rows_visible
 from molstat.lvms.downloads import (
     CsvArrivalDetector,
     DownloadStatus,
@@ -150,7 +151,8 @@ def _wait_for_csv(
     dependencies: BatchRunnerDependencies,
     timeout_seconds: float,
     *, deadline: float | None = None,
-) -> Path:
+    empty_dialog: Callable[[], bool] | None = None,
+) -> Path | None:
     deadline = deadline if deadline is not None else dependencies.clock() + timeout_seconds
     while dependencies.clock() < deadline:
         check_cancelled()
@@ -162,6 +164,8 @@ def _wait_for_csv(
             return detected
         if status in {DownloadStatus.AMBIGUOUS, DownloadStatus.MISSING}:
             raise RuntimeError("download integrity failed")
+        if empty_dialog and empty_dialog():
+            return None
         dependencies.sleeper(0.5)
     raise TimeoutError("report download timed out")
 
@@ -177,6 +181,7 @@ def run_report_batch(
     timeout_seconds: float = 300,
     progress: Callable[[int, int], None] | None = None,
     failure: Callable[[str], None] | None = None,
+    on_no_rows: Callable[[], None] | None = None,
     error_reporter: Callable[[RunFailure], None] | None = None,
 ) -> int:
     active = dependencies or _default_dependencies()
@@ -260,13 +265,21 @@ def run_report_batch(
                 page.set_deadline(deadline)
             actions.activate(contract.export)
             set_stage(f"report_{index}_download")
-            source = _wait_for_csv(detector, active, timeout_seconds, deadline=deadline)
+            source = _wait_for_csv(
+                detector, active, timeout_seconds, deadline=deadline,
+                empty_dialog=(lambda: no_rows_visible(page, config.expected_origin))
+                if on_no_rows else None,
+            )
             if hasattr(page, "set_deadline"):
                 page.set_deadline(None)
-            set_stage(f"report_{index}_finalize")
-            retry_operation(lambda: active.finalizer(source, output_directory, filename),
-                            stage="lvms_finalize", sleep=active.sleeper)
-            stream.write(f"Batch job completed: {job.job_key} -> {filename}\n")
+            if source is None:
+                page.press_key("ENTER")
+                on_no_rows()
+            else:
+                set_stage(f"report_{index}_finalize")
+                retry_operation(lambda: active.finalizer(source, output_directory, filename),
+                                stage="lvms_finalize", sleep=active.sleeper)
+                stream.write(f"Batch job completed: {job.job_key} -> {filename}\n")
             set_stage(f"report_{index}_cleanup")
             if close_owned(connection, edge):
                 raise BrowserCleanupError("owned browser cleanup did not complete")

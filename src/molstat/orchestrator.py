@@ -27,7 +27,7 @@ class CapabilityResult:
     """Safe unit outcome for UI and persisted history; never contains exceptions."""
 
     unit_key: str
-    job_kind: JobKind
+    job_kind: JobKind | Literal["sample_counts"]
     status: Literal["succeeded", "failed"]
     summary: Mapping[str, int | float | bool]
     message: str | None = None
@@ -191,7 +191,8 @@ class MolStatOrchestrator:
                     unit, job = raw.get("unit_key"), raw.get("job_kind")
                     status, summary = raw.get("status"), raw.get("summary")
                     if (not isinstance(unit, str) or unit not in known_keys
-                            or job not in ("statistics", "backlog")
+                            or job not in ("statistics", "backlog", "sample_counts")
+                            or (job == "sample_counts" and unit != "flow")
                             or status not in ("succeeded", "failed")
                             or not isinstance(summary, dict)):
                         continue

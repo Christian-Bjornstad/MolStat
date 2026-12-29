@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from .edition import check_publication
 from .unit_settings import write_json
 from .recovery import retry_operation, uncancellable_cleanup
 
@@ -29,6 +30,7 @@ def deliver(publisher, files, destination: Path, candidate_root: Path):
     payload = {"created_at": datetime.now(timezone.utc).isoformat(), "status": "pending",
                "files": {name: _digest(source) for name, source in files.items()}}
     _write_manifest(manifest, payload)
+    check_publication(destination, files)
     result = publisher.publish(files, destination)
     with uncancellable_cleanup():
         _write_manifest(manifest, {**payload, "status": "published"})
@@ -52,6 +54,7 @@ def retry_pending(publisher, candidates: Path, destination: Path) -> int:
     files = {name: manifest.parent / name for name in payload["files"]}
     if any(_digest(source) != payload["files"][name] for name, source in files.items()):
         raise ValueError("Publiseringskandidaten er endret etter behandling. Kjør behandlingen på nytt.")
+    check_publication(destination, files)
     publisher.publish(files, destination)
     with uncancellable_cleanup():
         _write_manifest(manifest, {**payload, "status": "published"})

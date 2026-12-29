@@ -162,3 +162,13 @@ def test_persisted_capability_timestamp_is_rendered_locally_and_invalid_value_is
     assert f"Sist kjørt {expected}" in labels["statistics"].text()
     assert "invalid-time" not in labels["backlog"].text()
     assert "Sist kjørt" not in labels["backlog"].text()
+
+
+def test_empty_statistics_success_messages(qtbot):
+    window = MainWindow(object(), ReviewStore())
+    qtbot.addWidget(window)
+    empty = {"units": 1, "empty_units": 1, "empty_reports": 3, "rows": 0}
+    partial = {"units": 1, "empty_reports": 1, "rows": 5}
+    assert window._completion_detail(empty) == "Vellykket – ingen nye data"
+    assert window._completion_detail(partial) == "Vellykket – enkelte rapporter uten nye data"
+    assert window._completion_detail({**empty, "capabilities": 2}) == window._completion_detail(partial)

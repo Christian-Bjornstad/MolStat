@@ -30,6 +30,7 @@ _ROLE_ALIASES = {
         "velg en eller flere rapportgrupper",
     ),
     "created_from": (
+        "ankomsttidspunkt fra og med dato:", "ankomsttidspunkt fra og med dato",
         "ankomsttid f.o.m.:", "ankomsttid f.o.m.",
         "created from",
         "analyse opprettet fom:",
@@ -39,6 +40,7 @@ _ROLE_ALIASES = {
         "mottatt dato fra og med:",
     ),
     "created_to": (
+        "ankomsttidspunkt til og med dato:", "ankomsttidspunkt til og med dato",
         "ankomsttid t.o.m.:", "ankomsttid t.o.m.",
         "created to",
         "analyse opprettet tom:",

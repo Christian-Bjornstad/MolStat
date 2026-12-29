@@ -115,6 +115,12 @@ class BatchHarness:
                 directory.mkdir(parents=True, exist_ok=True)
                 harness.download_setup_count += 1
 
+            def evaluate_safe(self, expression):
+                return harness.failure_stage == "no_rows" and "Ingen rader" in expression
+
+            def press_key(self, key):
+                harness.events.append(key)
+
             def current_origin(self) -> str:
                 return EXPECTED_ORIGIN
 
@@ -180,6 +186,8 @@ class BatchHarness:
                 return None
 
             def poll(self) -> DownloadStatus:
+                if harness.failure_stage == "no_rows" and self.key == harness.failed_job:
+                    return DownloadStatus.WAITING
                 if (
                     harness.failure_stage == "download_ambiguous"
                     and self.key == harness.failed_job
@@ -239,6 +247,20 @@ class BatchRunnerTests(unittest.TestCase):
             repository_root=harness.config.profile_directory.parent,
         )
         return result, output.getvalue()
+
+    def test_empty_dialog_is_acknowledged_and_next_job_runs(self):
+        harness = BatchHarness("no_rows")
+        self.addCleanup(harness.cleanup)
+        result = run_report_batch(
+            Path("config.json"), Path("jobs.json"), JOB_KEYS,
+            dependencies=harness.dependencies(), output=io.StringIO(),
+            repository_root=harness.config.profile_directory.parent,
+            on_no_rows=lambda: harness.events.append("empty"),
+        )
+        self.assertEqual(result, 0)
+        self.assertEqual(harness.completed, ["ordered", "extraction"])
+        self.assertEqual(harness.events.count("ENTER"), 1)
+        self.assertEqual(harness.events.count("empty"), 1)
 
     def test_runs_three_jobs_without_prompt_and_finalizes_each_csv(self) -> None:
         harness = BatchHarness()
