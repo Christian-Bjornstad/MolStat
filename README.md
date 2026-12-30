@@ -18,6 +18,8 @@ Registeret importerer bare nye eller endrede statistikkarkiver etter første ful
 
 Solide eksporterer metodevalg fra analyseresultattidspunktet på `EKSTRAKSJON-OU` og ekstraksjonsslutt fra analyseresultattidspunktet etter den opprinnelige Solide-regelen. Interne datokontroller hindrer at manglende tidspunkter blir null dager. Myriad og Idylla inngår i PRE. Se [Solides tidsdefinisjoner](docs/SOLIDE-TIDSFORLOP.md) for de fire tidsleddene, forutsetninger og historiske databegrensninger. Grupper og 15-dagersfrister vedlikeholdes i `Analyse_lookup.xlsx` og hentes av begge Power BI-rapportene.
 
+Flow henter daglig prøveantall fra 01.01.2024 til og med gårsdagen. Allerede fullførte datoer hentes ikke på nytt. Prøveantall publiseres separat som `FLOW_SampleCounts.csv` til Power BI. Se [FLOW – daglig prøveantall](docs/FLOW-PROVEANTALL.md).
+
 ## Lagring
 
 Hemato bekrefter resultatlinjer mot eksakte bestillinger for analysekoder
@@ -54,3 +56,5 @@ python -m pytest
 ```
 
 Tester bruker syntetiske data og egne JSON-fixtures under tests/. Repoet inneholder appkoden, tester og start-/installasjonsfiler. Power BI-prosjekter, oppslag, rådata, databaser og byggeartefakter inngår ikke.
+
+For isolert testing på jobb-PC, se [MolStat TEST](docs/MOLSTAT-TEST.md).
