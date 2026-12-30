@@ -1,5 +1,11 @@
 # MolStat på jobb-PC
 
+## Oppdatering 30. desember 2026 – 0.1.1
+
+MolStat distribueres gjennom eMolPat 1.4.5. Eksisterende innstillinger, datarot og SharePoint-mappe beholdes ved oppgradering.
+
+Flow har fått automatisk innhenting av daglig prøveantall. Håndteringen av tomme LVMS-rapporter («Ingen rader») er forbedret. Se [FLOW – daglig prøveantall](docs/FLOW-PROVEANTALL.md).
+
 ## Oppdatering 30. oktober 2026
 
 Bytt hele programmappen med den nye pakken; behold den lokale innstillingsfilen og eksisterende datarot. Lukk alle andre MolStat-vinduer og vent til jobber er ferdige før første oppstart.
@@ -38,6 +44,8 @@ Koble analyseoppslagene i Power BI. Grupper, navn, priser og normer kommer ikke 
 
 Patolog publiserer de sju tabellene `Prøver.csv`, `Glass.csv`, `Signeringer.csv`, `Grupper.csv`, `Periode.csv`, `Leger.csv` og `Prioriteter.csv` til SharePoint-mappen `lege/`, med samme kolonner og koblingsnøkler som de lokale kopiene i `data/processed/lege/powerbi/`. Tabellene inneholder prøvenummer, glass-ID og legeidentitet. Råfiler og `source_audit.json` følger ikke med. Nye kjøringer lager ikke `prosess.csv`; en eksisterende kopi slettes ikke automatisk. Rapporter som bruker den, må bytte til de nye tabellene.
 
+Flow publiserer også `FLOW_SampleCounts.csv` med daglig prøveantall. Tabellen inneholder Date, SampleCount, Weekday, IsWeekend og Status. Prøveantall holdes separat fra eksisterende analyse- og resultatstatistikk.
+
 Kjør patolog eller importer et gyldig uttrekk med den nye versjonen for å opprette den nye SharePoint-leveransen. En gammel publiseringskandidat med bare `prosess.csv` passer ikke den nye filkontrakten og må behandles på nytt. Nye kandidater med alle sju tabeller støtter vanlig «Prøv publisering igjen».
 
 Planen for en senere FISH-rapport ligger i [FISH-RAPPORTPLAN.md](docs/FISH-RAPPORTPLAN.md).
@@ -54,7 +62,7 @@ DB_ACCESS med SQLITE_READONLY etter denne kontrollen betyr at tilgangen fortsatt
 
 ## Automatiske gjenforsøk og stopp
 
-Ved midlertidig filtilgang eller låsing prøver trygge delsteg igjen etter 5, 15, 30 og 60 sekunder, inntil fem forsøk. Dette gjelder blant annet skrivekontroll av databasen, arkivering, Excel-kandidater og filpublisering. Nytt forsøk og trinn vises i statuslinjen og Diagnostikk. Filfeil vises som FILE_ACCESS, FILE_BUSY, FILE_UNAVAILABLE eller FILE_IO med numerisk OS-feilkode. Manglende filer, ugyldig oppsett, diskfull og korrupt database gjentas ikke automatisk.
+Ved midlertidig filtilgang eller låsing prøver trygge delsteg igjen etter 5, 15, 30 og 60 sekunder, inntil fem forsøk. Dette gjelder blant annet skrivekontroll av databasen, arkivering, Excel-kandidater og filpublisering. Nytt forsøk og trinn vises i statuslinjen og Diagnostikk. Filfeil vises som FILE_ACCESS, FILE_BUSY, FILE_UNAVAILABLE eller FILE_IO med numerisk OS-feilkode. Manglende filer, ugyldig oppsett, diskfull og korrupt database gjentas ikke automatisk. FLOW-prøveantall har egne grenser for tidsavbrudd og gjenforsøk. Se [FLOW – daglig prøveantall](docs/FLOW-PROVEANTALL.md).
 
 Et innsendt LVMS-rapportforsøk får maksimalt fem minutter fra eksport startes til CSV er bekreftet. Ved tidsavbrudd lukkes den eide nettleseren før neste forsøk. Hvert forsøk bruker egen nedlastingsmappe, slik at en forsinket CSV fra et eldre forsøk ikke kan bli brukt som ny rapport. Bekreftede rapporter hentes ikke på nytt fordi et annet delsteg feiler.
 
